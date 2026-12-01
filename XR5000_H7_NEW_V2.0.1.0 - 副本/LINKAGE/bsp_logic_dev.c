@@ -614,6 +614,20 @@ uint8_t LogicDev_QueryCond(const Cond_t *cond)
     {
         return 1U;
     }
+
+    /* 诊断: 条件未命中, 每5秒最多打印一次, 便于现场核对回路/地址/类型 */
+    {
+        static uint32_t s_cond_miss_tick = 0U;
+        uint32_t now = HAL_GetTick();
+        if ((uint32_t)(now - s_cond_miss_tick) >= 5000U)
+        {
+            s_cond_miss_tick = now;
+            DebugPrintf("[COND] MISS L%u D%03u-%03u type=0x%02X lvl=0x%02X\r\n",
+                        (unsigned)cond->loop_no, (unsigned)cond->dev_no,
+                        (unsigned)cond->dev_no_end, (unsigned)cond->sensor_type,
+                        (unsigned)cond->alarm_level);
+        }
+    }
     return 0U;
 }
 

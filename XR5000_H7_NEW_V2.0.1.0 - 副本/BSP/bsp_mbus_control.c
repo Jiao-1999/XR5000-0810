@@ -167,6 +167,7 @@ static void MBusCtrl_ResetActiveControl(void);
 /* 固定地址设备类型映射表(索引=地址, 值=MBusCtrlDevType) */
 /* 设备中文名称映射表(索引=MBusCtrlDevType) */
 #define MBUS2_IDENTIFY_FAIL_THRESHOLD 3U
+#define MBUS2_IDENTIFY_RETRY_GAP_TICKS 1000U /* 已标记未知产品后的重试间隔(ms): 不永久放弃 */
 #define MBUS2_IDENTIFY_RETRY_MS 1000U
 #define MBUS2_STAGE_NATIONAL 0U
 #define MBUS2_STAGE_PRODUCT  1U
@@ -1584,8 +1585,16 @@ static void MBusControlPollingManage(void)
                 g_mbus_ctrl_devices[g_mbus_ctrl_polling_addr].identify_stage == MBUS2_STAGE_NATIONAL ? DEVICE_IDENTIFY_NATIONAL_NO_RESPONSE : DEVICE_IDENTIFY_PRODUCT_NO_RESPONSE);
             if(DeviceRegistry_IsProductUnknown(DEVICE_REGISTRY_LOOP2, g_mbus_ctrl_polling_addr) != 0U)
             {
-                g_mbus_ctrl_devices[g_mbus_ctrl_polling_addr].identify_request_pending = 0U;
-                return;
+                /* 已标记未知产品: 不永久放弃识别, 每隔固定间隔重试一次。
+                 * 设备复位重启期间识别请求容易连续超时, 若永久跳过,
+                 * type_confirmed 将一直为0, 联动控制被永久拒绝。 */
+                if((osKernelGetTickCount() -
+                    g_mbus_ctrl_devices[g_mbus_ctrl_polling_addr].last_identify_tick) <
+                   MBUS2_IDENTIFY_RETRY_GAP_TICKS)
+                {
+                    g_mbus_ctrl_devices[g_mbus_ctrl_polling_addr].identify_request_pending = 0U;
+                    return;
+                }
             }
         }
         modbus_buff[2]=0U;

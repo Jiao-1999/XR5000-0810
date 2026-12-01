@@ -4312,6 +4312,9 @@ void FireZoneReset(uint8_t zone)
     for(dev = 1U; dev < (uint16_t)MBUS_CONTROL_MAX_DEVICES; dev++)
     {
         if(FireZone_GetDeviceZone(2U, dev) != zone) continue;
+        /* 设备复位后会重新识别; 先清掉历史识别故障标记,
+         * 否则 IsProductUnknown 会跳过识别, 该设备永久无法下发控制。 */
+        DeviceRegistry_SetIdentifyError(DEVICE_REGISTRY_LOOP2, (uint8_t)dev, DEVICE_IDENTIFY_OK);
         MBusCtrl_RequestDeviceReset((uint8_t)dev);
     }
 
@@ -4329,6 +4332,7 @@ void FireZoneReset(uint8_t zone)
             mbus2_hand_alarm_memory[dev] = 0U;
         }
     }
+
 
     /* 6. 画面86 火警监测板块登记本次分区复位:
      *    文本 49~55 / 状态 65~71 由事件模块按已有条目顺序自动排布,
@@ -4360,7 +4364,7 @@ void FireZoneReset(uint8_t zone)
                                             0U);
     }
 
-    DebugPrintf("[FZ] zone%d reset, disp=%u\r\n", (int)zone, (unsigned)disp_cnt);
+    DebugPrintf("[FZ] zone%d reset, disp=%u, rules=%u\r\n", (int)zone, (unsigned)disp_cnt, (unsigned)LogicRule_GetCount());
 }
 
 /* 分区声光自动驱动: 本区报警 -> 本区声光 + 系统级声光
@@ -4906,11 +4910,9 @@ void UpdateUI(void)
 	/* 需求4: 分区启动过程灯(延时/喷洒启动/喷洒反馈), 按联动引擎状态每周期刷新 */
 	FireZone_LinkageLedDrive();
 
-    /* 回路3 统一服务队列: 分区号同步下发 + 队列实时状态(临时诊断) */
+    /* 回路3 统一服务队列: 分区号同步下发 */
     {
-        extern volatile uint8_t g_r3rst_dbg[6];
         uint8_t sync_addr[4];
-        uint8_t r3dbg[40];
         uint16_t sn;
         uint16_t sk;
 
@@ -4921,12 +4923,6 @@ void UpdateUI(void)
             RS485Detect_RequestZoneSync(sync_addr[sk],
                                         FireZone_GetDeviceZone(3U, sync_addr[sk]));
         }
-
-        sprintf((char *)r3dbg, "Q%u K%u A%02u Z%u F%u C%u",
-                (unsigned)g_r3rst_dbg[0], (unsigned)g_r3rst_dbg[1],
-                (unsigned)g_r3rst_dbg[2], (unsigned)g_r3rst_dbg[3],
-                (unsigned)g_r3rst_dbg[4], (unsigned)g_r3rst_dbg[5]);
-        SetTextValue(96U, 11U, r3dbg);
     }
 
 	/* V8: 画面86 联动监测区(控件42~48), 按秒刷新 */
