@@ -5,6 +5,7 @@
 #include "task.h"
 #include "bsp_device_registry.h"
 #include "w25qxx.h"
+#include "system.h" /* 复用统一回路启用配置 */
 
 /* 登记使用独立扇区，不复用上线、屏蔽、中文名称及事件历史区。 */
 #define DEVICE_REG_MAIN_ADDR    0x11B000UL
@@ -35,6 +36,7 @@ static uint8_t g_inflight_address[4U];
 static uint16_t g_scanned_count[4U];
 static uint16_t g_pending_new_count[4U];
 static uint16_t g_saved_new_count[4U];
+static uint8_t g_probe_attempts[4U]; /* 当前地址尝试次数 */
 static uint8_t g_active_mask;
 static uint8_t g_loaded;
 static DeviceRegScanState g_state = DEVICE_REG_SCAN_IDLE;
@@ -42,10 +44,9 @@ static uint32_t g_revision;
 
 static uint8_t DeviceRegMaxAddress(uint8_t loop)
 {
-    if(loop == DEVICE_REG_LOOP1) return 110U;
-    if(loop == DEVICE_REG_LOOP2) return 63U;
-    if(loop == DEVICE_REG_LOOP3) return 100U;
-    return 0U;
+    /* 地址范围集中配置；未来扩回路仍需单独迁移Flash版本。 */
+    static const uint8_t max_address[] = {0U, 110U, 63U, 100U};
+    return loop < sizeof(max_address) ? max_address[loop] : 0U;
 }
 
 static uint32_t DeviceRegCrc(const uint8_t *bytes, uint32_t length)
@@ -108,6 +109,8 @@ uint8_t DeviceReg_StartScan(uint8_t loop_mask)
     uint8_t loop;
     DeviceReg_Init();
     loop_mask &= DEVICE_REG_ALL_MASK;
+    for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
+        if(GetLoopEnableState(loop) == 0U) loop_mask &= (uint8_t)~(1U << (loop - 1U));
     if(loop_mask == 0U) return 0U;
     taskENTER_CRITICAL();
     if(g_state == DEVICE_REG_SCAN_RUNNING ||
@@ -125,10 +128,12 @@ uint8_t DeviceReg_StartScan(uint8_t loop_mask)
         if((loop_mask & (uint8_t)(1U << (loop - 1U))) == 0U) continue;
         memset(g_observation[loop], 0, sizeof(g_observation[loop]));
         g_next_address[loop] = 1U;
+        g_probe_attempts[loop] = 0U;
         g_inflight_address[loop] = 0U;
         g_scanned_count[loop] = 0U;
     }
     g_state = DEVICE_REG_SCAN_RUNNING;
+    g_revision++; /* 旧观察结果清空后刷新详情 */
     taskEXIT_CRITICAL();
     return 1U;
 }
@@ -164,6 +169,7 @@ uint8_t DeviceReg_Clear(uint8_t loop_mask)
         g_scanned_count[loop] = 0U;
     }
     g_state = changed != 0U ? DEVICE_REG_SCAN_SAVING : DEVICE_REG_SCAN_DONE;
+    g_revision++;
     taskEXIT_CRITICAL();
     return 1U;
 }
@@ -179,7 +185,7 @@ uint8_t DeviceReg_TakeProbe(uint8_t loop, uint8_t *address)
        (g_active_mask & mask) == 0U ||
        g_inflight_address[loop] != 0U ||
        g_next_address[loop] == 0U ||
-       g_next_address[loop] > max_address)
+       g_next_address[loop] > max_address || GetLoopEnableState(loop) == 0U)
     {
         taskEXIT_CRITICAL();
         return 0U;
@@ -214,6 +220,18 @@ void DeviceReg_CompleteProbe(uint8_t loop, uint8_t address,
         taskEXIT_CRITICAL();
         return;
     }
+    /* 每次失败释放在途标志，重试重新排队，不连续占用总线。 */
+    if(result != DEVICE_REG_PROBE_IDENTIFIED ||
+       DeviceRegistry_IsSupportedOnLoop(product_code, loop) == 0U)
+    {
+        if(++g_probe_attempts[loop] < DEVICE_REG_PROBE_MAX_ATTEMPTS)
+        {
+            g_inflight_address[loop] = 0U;
+            taskEXIT_CRITICAL();
+            return;
+        }
+    }
+    g_probe_attempts[loop] = 0U;
     if(result == DEVICE_REG_PROBE_IDENTIFIED &&
        DeviceRegistry_IsSupportedOnLoop(product_code, loop) != 0U)
     {
@@ -228,6 +246,8 @@ void DeviceReg_CompleteProbe(uint8_t loop, uint8_t address,
     else
         g_observation[loop][address] = DEVICE_REG_OBSERVATION_NO_RESPONSE;
     g_scanned_count[loop]++;
+    /* 未登记地址的进度由统计刷新，不触发无关的登记详情整页重绘。 */
+    if(g_saved.product_code[loop][address] != 0U) g_revision++;
     g_inflight_address[loop] = 0U;
     g_next_address[loop] = (uint8_t)(address + 1U);
     if(g_next_address[loop] > max_address)
@@ -247,7 +267,29 @@ void DeviceReg_ServiceSave(void)
 {
     uint8_t backup_valid;
     uint8_t loop;
-    if(g_loaded == 0U || g_state != DEVICE_REG_SCAN_SAVING) return;
+    if(g_loaded == 0U) return;
+    /* 禁用回路退出本轮扫描，保留旧登记和已完成结果，不等待失效事务。 */
+    taskENTER_CRITICAL();
+    if(g_state == DEVICE_REG_SCAN_RUNNING)
+    {
+        for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
+        {
+            uint8_t mask = (uint8_t)(1U << (loop - 1U));
+            if((g_active_mask & mask) != 0U && GetLoopEnableState(loop) == 0U)
+            {
+                g_active_mask &= (uint8_t)~mask;
+                g_inflight_address[loop] = 0U;
+                g_probe_attempts[loop] = 0U;
+                g_revision++;
+            }
+        }
+        if(g_active_mask == 0U)
+            g_state = memcmp(g_candidate.product_code, g_saved.product_code,
+                             sizeof(g_saved.product_code)) != 0 ?
+                      DEVICE_REG_SCAN_SAVING : DEVICE_REG_SCAN_DONE;
+    }
+    taskEXIT_CRITICAL();
+    if(g_state != DEVICE_REG_SCAN_SAVING) return;
     /* 保存由低频界面刷新任务负责，不在UART事务或接收回调内擦写Flash。 */
     taskENTER_CRITICAL();
     memcpy(&g_verify, &g_candidate, sizeof(g_verify));

@@ -3145,6 +3145,8 @@ const uint8_t point_type_detect_button_online_ctrl_val_map[] = {
 static void HmiRegistrationRefresh93(uint8_t force)
 {
     static uint8_t rendered_clear_armed = 0U;
+    static uint8_t rendered_enabled_mask = 0xFFU;
+    uint8_t enabled_mask = 0U;
     static const uint16_t control[3U][5U] = {
         {7U, 8U, 9U, 10U, 11U},
         {13U, 14U, 15U, 16U, 17U},
@@ -3156,6 +3158,10 @@ static void HmiRegistrationRefresh93(uint8_t force)
     if(current_screen_id != 93U) return;
     DeviceReg_Init();
     state = DeviceReg_GetState();
+    for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
+        if(GetLoopEnableState(loop) != 0U) enabled_mask |= (uint8_t)(1U << (loop - 1U));
+    if(enabled_mask != rendered_enabled_mask) force = 1U;
+    rendered_enabled_mask = enabled_mask;
     for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
     {
         DeviceRegStats stats;
@@ -3185,7 +3191,9 @@ static void HmiRegistrationRefresh93(uint8_t force)
             g_registration_selected_mask == DEVICE_REG_ALL_MASK ? "全部回路" :
             (g_registration_selected_mask == 1U ? "回路1" :
              (g_registration_selected_mask == 2U ? "回路2" : "回路3")));
-        for(loop = 26U; loop <= 30U; loop++) clearTextValue(93U, loop);
+        SetTextValue(93U, 25U, "第4回路信息汇总");
+        SetTextValue(93U, 26U, "自动登记暂未接入");
+        for(loop = 27U; loop <= 30U; loop++) clearTextValue(93U, loop);
     }
     if(g_registration_clear_armed != 0U &&
        (uint32_t)(osKernelGetTickCount() - g_registration_clear_tick) >= 3000U)
@@ -3195,28 +3203,47 @@ static void HmiRegistrationRefresh93(uint8_t force)
        g_registration_display_valid == 0U)
     {
         const char *status = "登记未开始";
-        if(state == DEVICE_REG_SCAN_RUNNING) status = "登记扫描中";
+        if(state == DEVICE_REG_SCAN_RUNNING) status =
+            (g_registration_selected_mask & (uint8_t)~enabled_mask) != 0U ? "扫描中，禁用回路跳过" : "登记扫描中";
         else if(state == DEVICE_REG_SCAN_SAVING) status = "登记保存中";
-        else if(state == DEVICE_REG_SCAN_DONE) status = "登记完成";
+        else if(state == DEVICE_REG_SCAN_DONE) status =
+            (g_registration_selected_mask & (uint8_t)~enabled_mask) != 0U ? "登记完成，禁用回路跳过" : "登记完成";
         else if(state == DEVICE_REG_SCAN_SAVE_ERROR) status = "登记保存失败，请重试";
         if(g_registration_clear_armed != 0U)
-            status = "再次点击登记下线以确认";
-        SetTextValue(93U, 25U, (uint8_t *)status);
+            status = "再次点击，确认清除登记";
+        SetTextValue(93U, 2U, (uint8_t *)status);
         g_registration_display_state = state;
         rendered_clear_armed = g_registration_clear_armed;
     }
     g_registration_display_valid = 1U;
 }
 
+/* 登记只读正式上线标志，不参与报警/联动。 */
+static uint8_t HmiRegistrationIsFormal(const DeviceRegEntry *entry)
+{
+    if(entry->loop == 1U) return getPointTypeMixtureSettingOnlieState(entry->address) != 0U;
+    if(entry->loop == 2U) return MBusCtrl_GetOnline(entry->address) != 0U;
+    if(entry->loop == 3U) return RS485Detect_GetOnline(entry->address) != 0U;
+    return 0U;
+}
+
 static void HmiRegistrationRenderDetail(uint8_t force)
 {
     static uint8_t rendered_page = 0xFFU;
+    static uint8_t rendered_formal[DEVICE_REG_MAX_ENTRIES];
     static uint32_t rendered_revision = 0U;
     uint16_t start, end, index;
     uint8_t text[128U];
     uint32_t revision;
     if(current_screen_id != 69U || g_registration_detail_mode == 0U) return;
     revision = DeviceReg_GetRevision();
+    /* 正式上线变化独立于登记版本；只查RAM，不周期重复刷屏。 */
+    for(index = 0U; index < g_registration_detail_count; index++)
+        if(rendered_formal[index] != HmiRegistrationIsFormal(&g_registration_detail_entries[index]))
+        {
+            force = 1U;
+            break;
+        }
     if(force == 0U && rendered_page == g_screen69_page &&
        rendered_revision == revision) return;
     g_registration_detail_count = DeviceReg_List(g_registration_detail_mask,
@@ -3256,11 +3283,7 @@ static void HmiRegistrationRenderDetail(uint8_t force)
             scan_result = "本次扫描未应答";
         else if(entry->observation == DEVICE_REG_OBSERVATION_UNIDENTIFIED)
             scan_result = "本次型号未识别";
-        if((entry->loop == 1U &&
-            getPointTypeMixtureSettingOnlieState(entry->address) != 0U) ||
-           (entry->loop == 2U && MBusCtrl_GetOnline(entry->address) != 0U) ||
-           (entry->loop == 3U && RS485Detect_GetOnline(entry->address) != 0U))
-            formal = "正式上线";
+        if(HmiRegistrationIsFormal(entry) != 0U) formal = "正式上线";
         if(DeviceAlias_Get(entry->loop, entry->address,
                            entry->product_code, alias, sizeof(alias)) == DEVICE_ALIAS_MATCH)
             snprintf((char *)text, sizeof(text),
@@ -3278,6 +3301,8 @@ static void HmiRegistrationRenderDetail(uint8_t force)
     HmiTxBatchEnd();
     rendered_page = g_screen69_page;
     rendered_revision = revision;
+    for(index = 0U; index < g_registration_detail_count; index++)
+        rendered_formal[index] = HmiRegistrationIsFormal(&g_registration_detail_entries[index]);
 }
 
 /*! 
@@ -6406,8 +6431,14 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 			if(control_id == 45U)
 			{
 				g_registration_clear_armed = 0U;
-				if(DeviceReg_StartScan(g_registration_selected_mask) == 0U)
-					SetTextValue(93U, 25U, "登记任务正在进行，请稍候");
+                uint8_t loop;
+                uint8_t enabled = 0U;
+                for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
+                    if(GetLoopEnableState(loop) != 0U) enabled |= (uint8_t)(1U << (loop - 1U));
+                if((enabled & g_registration_selected_mask) == 0U)
+                    SetTextValue(93U, 2U, "所选回路均已禁用");
+                else if(DeviceReg_StartScan(g_registration_selected_mask) == 0U)
+                    SetTextValue(93U, 2U, "登记任务正在进行，请稍候");
 				else HmiRegistrationRefresh93(1U);
 				setkey_Value(93U, 45U, 0U);
 			}
@@ -6419,13 +6450,13 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 				{
 					g_registration_clear_armed = 1U;
 					g_registration_clear_tick = now;
-					SetTextValue(93U, 25U, "再次点击登记下线以确认");
+					SetTextValue(93U, 2U, "再次点击，确认清除登记");
 				}
 				else
 				{
 					g_registration_clear_armed = 0U;
 					if(DeviceReg_Clear(g_registration_selected_mask) == 0U)
-						SetTextValue(93U, 25U, "登记正在保存，请稍候");
+						SetTextValue(93U, 2U, "登记正在保存，请稍候");
 					else HmiRegistrationRefresh93(1U);
 				}
 				setkey_Value(93U, 55U, 0U);
@@ -7745,7 +7776,7 @@ void NotifyMenu(uint16 screen_id, uint16 control_id, uint8 item, uint8 state)
 			else
 			{
 				HmiRegistrationRefresh93(1U);
-				SetTextValue(93U, 25U, "回路4尚未接入，不能登记");
+				SetTextValue(93U, 2U, "回路4尚未接入，不能登记");
 				return;
 			}
 			g_registration_clear_armed = 0U;
@@ -7787,7 +7818,8 @@ void NotifyMenu(uint16 screen_id, uint16 control_id, uint8 item, uint8 state)
 			switch(item)
 			{
 				case 0:
-					/* 自动登记入口暂时屏蔽，保留画面93和内部登记功能。 */
+                    /* 自动登记入口控制 */
+                    // HmiOpenProtectedPage(ACCESS_LEVEL_III, 93U);
 					break;
 				case 1:
 					/* 菜单入口已取得三级授权，画面6内操作不重复输密码。 */

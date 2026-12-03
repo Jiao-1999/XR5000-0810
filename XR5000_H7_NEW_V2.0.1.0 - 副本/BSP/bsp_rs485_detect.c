@@ -1612,6 +1612,9 @@ void RS485DetectPollAndReceiveTask(void *parameter)
         {
             if(loop_was_enabled != 0U)
             {
+                /* 先归还登记在途地址，再释放串口事务。 */
+                if(g_transaction_registration != 0U)
+                    DeviceReg_CancelProbe(DEVICE_REG_LOOP3, g_transaction_addr);
                 if(g_transaction_threshold != 0U) DeviceThreshold_HandleTimeout();
                 release_transaction();
                 RS485DetectUartClearRx();

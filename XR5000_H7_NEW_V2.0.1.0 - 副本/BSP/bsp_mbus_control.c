@@ -2230,6 +2230,9 @@ static void MBusCtrl_ClearPendingForLoopDisable(void)
             g_control_status[addr] = MBUS_CTRL_STATUS_IDLE;
     }
     taskEXIT_CRITICAL();
+    /* 禁用时归还登记请求，重新启用后不会遗留在途占用。 */
+    if(g_mbus_poll_registration != 0U)
+        DeviceReg_CancelProbe(DEVICE_REG_LOOP2, g_mbus_poll_active_addr);
     MBusCtrl_ResetActiveControl();
     g_mbus_poll_wait_response = 0U;
     g_mbus_poll_registration = 0U;

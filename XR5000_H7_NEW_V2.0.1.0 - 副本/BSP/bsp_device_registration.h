@@ -8,6 +8,8 @@
 #define DEVICE_REG_LOOP2 2U
 #define DEVICE_REG_LOOP3 3U
 #define DEVICE_REG_ALL_MASK 0x07U
+/* 每地址最多3次身份问询（首发+2次重试），仍由原回路调度公平发送。 */
+#define DEVICE_REG_PROBE_MAX_ATTEMPTS 3U
 #define DEVICE_REG_MAX_ADDRESS 110U
 #define DEVICE_REG_MAX_ENTRIES 273U
 
