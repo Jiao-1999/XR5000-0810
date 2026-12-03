@@ -131,7 +131,8 @@ const char *DeviceAliasDevice_GetTypeText(uint8_t loop_id, uint8_t address)
             default: return "未知设备";
         }
     }
-    if(loop_id == 3U) return "复合探测器";
+    if(loop_id == 3U)
+        return RS485Detect_GetType(address) == RS485_DETECT_TYPE_LD7100 ? "热解粒子探测器" : "复合探测器";
     return "未知设备";
 }
 

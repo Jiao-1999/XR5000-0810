@@ -189,6 +189,8 @@ static uint8_t AlarmFilter_MatchState(const FlashSaveFireAlarm_t *record)
         case RS485_H2_FIRE:
         case GAS_H2_LOW_ALARM:
         case GAS_H2_HIGH_ALARM: group = 3U; supported = 1U; break;
+        case LD7100_WARNING:
+        case LD7100_FIRE:
         case MBUS2_HAND_ALARM: group = ALARM_FILTER_STATE_OTHER; supported = 1U; break;
         case LINKAGE_PRESS:
             if(record->fs_base.fs_detect_id.cabin_or_pack_id == HANDPOT_Package_ID)
@@ -241,6 +243,8 @@ static void AlarmFilter_FormatState(uint8_t state, uint8_t *buffer)
     switch(state)
     {
         case TEMPRT_ALARM: sprintf((char *)buffer, "\xCE\xC2\xB6\xC8\xBB\xF0\xBE\xAF"); break;
+        case LD7100_WARNING: sprintf((char *)buffer, "Ô¤¾¯"); break;
+        case LD7100_FIRE: sprintf((char *)buffer, "»ð¾¯"); break;
         case SMOKE_ALARM: sprintf((char *)buffer, "\xD1\xCC\xCE\xED\xB1\xA8\xBE\xAF"); break;
         case MBUS2_HAND_ALARM:
         case LINKAGE_PRESS: sprintf((char *)buffer, "\xCA\xD6\xB6\xAF\xB1\xA8\xBE\xAF"); break;
@@ -587,6 +591,8 @@ static uint8_t FaultFilter_IsSensorState(uint8_t state)
 {
     switch(state)
     {
+        case LD7100_DEVICE_FAULT:
+        case LD7100_DEVICE_RECOVERY:
         case RS485_TEMP_SENSOR_FAULT:
         case RS485_TEMP_SENSOR_RECOVERY:
         case RS485_SMOKE_POLLUTION_FAULT:
@@ -709,6 +715,8 @@ static void FaultFilter_FormatState(const FlashSaveDetectFault_t *record, uint8_
     }
     switch(state)
     {
+        case LD7100_DEVICE_FAULT: sprintf((char *)buffer, "×ÛºÏ¹ÊÕÏ"); break;
+        case LD7100_DEVICE_RECOVERY: sprintf((char *)buffer, "×ÛºÏ¹ÊÕÏ»Ö¸´"); break;
         case DISCONNECT: sprintf((char *)buffer, "\xC9\xE8\xB1\xB8\xB5\xF4\xCF\xDF"); break;
         case DIS_RECOVERY: sprintf((char *)buffer, "\xB5\xF4\xCF\xDF\xBB\xD6\xB8\xB4"); break;
         case SHORTCIRCUIT: sprintf((char *)buffer, "\xC9\xE8\xB1\xB8\xB6\xCC\xC2\xB7"); break;
