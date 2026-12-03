@@ -124,7 +124,9 @@ static uint8_t RealtimePrinterDeviceType(uint8_t loop, uint8_t address)
             default:                           return BSP_PRINTER_DEVICE_UNKNOWN;
         }
     }
-    if(loop == 3U) return BSP_PRINTER_DEVICE_COMPOUND;
+    if(loop == 3U)
+        return RS485Detect_GetType(address) == RS485_DETECT_TYPE_LD7100 ?
+            BSP_PRINTER_DEVICE_PYROLYSIS : BSP_PRINTER_DEVICE_COMPOUND;
     if(loop == 4U) return BSP_PRINTER_DEVICE_FAN_CONTROLLER;
     return BSP_PRINTER_DEVICE_UNKNOWN;
 }
@@ -134,6 +136,8 @@ static uint8_t RealtimePrinterAlarmType(uint8_t alarm_type)
     switch(alarm_type)
     {
         case Temperature:              return BSP_PRINTER_EVENT_TEMP_ALARM;
+        case Loop3ParticleWarning:     return BSP_PRINTER_EVENT_WARNING;
+        case Loop3ParticleFire:        return BSP_PRINTER_EVENT_FIRE;
         case Smoke:                    return BSP_PRINTER_EVENT_SMOKE_ALARM;
         case HandAlarm:                return BSP_PRINTER_EVENT_MANUAL_ALARM;
         case Carbon:
@@ -260,6 +264,8 @@ static const char *RealtimeAlarmName(uint8_t alarm_type)
 {
     switch(alarm_type)
     {
+        case Loop3ParticleWarning: return "\xD4\xA4\xBE\xAF";
+        case Loop3ParticleFire: return "\xBB\xF0\xBE\xAF";
         case Temperature:
             return "\xCE\xC2\xB6\xC8\xBB\xF0\xBE\xAF";
         case Smoke:
@@ -354,6 +360,8 @@ static void RealtimeEventSyncAlarms(void)
         uint8_t loop;
         uint8_t address;
         const char *name = RealtimeAlarmName(pcfas.alarm_type[index]);
+        /* LD7100火警表用于首警/灯锁存；实时事件按下方真实状态扫描，支持恢复后再报警。 */
+        if(pcfas.alarm_type[index] == Loop3ParticleFire) continue;
         if(name == NULL ||
            RealtimeAlarmLoopAddress(pcfas.detector_class[index],
                                     &pcfas.da[index], &loop, &address) == 0U)
@@ -393,6 +401,22 @@ static void RealtimeEventSyncAlarms(void)
                                      &time, loop, address,
                                      (const uint8_t *)name,
                                      RealtimePrinterAlarmType(alarm_type));
+    }
+
+    /* LD7100预警和火警均属于火警检测；保留既有确认、恢复和再次发生规则。 */
+    for(index = 1U; index < RS485_DETECT_MAX_DEVICES; index++)
+    {
+        uint16_t raw;
+        uint8_t alarm_type;
+        if(GetLoopEnableState(3U) == 0U || DeviceDisableIsLoopAddressSet(3U, index) != 0U ||
+           RS485Detect_GetComprehensiveState((uint8_t)index, &raw) == 0U ||
+           (raw != 1U && raw != 2U)) continue;
+        alarm_type = raw == 1U ? Loop3ParticleWarning : Loop3ParticleFire;
+        RealtimeEventCurrentTime(&time);
+        RealtimeEventObserveAndPrint(REALTIME_EVENT_ALARM, REALTIME_ALARM_FIRE,
+            RealtimeEventMakeKey(7U, 3U, (uint8_t)index, alarm_type, 0U),
+            &time, 3U, (uint8_t)index, (const uint8_t *)RealtimeAlarmName(alarm_type),
+            RealtimePrinterAlarmType(alarm_type));
     }
 
     /* Loop-2 manual call points are not inserted into pcfas; mirror their live state. */
@@ -439,6 +463,7 @@ static const char *RealtimeLoop3FaultName(uint8_t fault_type)
 {
     switch(fault_type)
     {
+        case RS485_LOOP3_FAULT_LD7100: return "\xD7\xDB\xBA\xCF\xB9\xCA\xD5\xCF";
         case RS485_LOOP3_FAULT_OFFLINE: return "\xB5\xF4\xCF\xDF";
         case RS485_LOOP3_FAULT_TEMPERATURE: return "\xCE\xC2\xB6\xC8\xB4\xAB\xB8\xD0\xC6\xF7\xB9\xCA\xD5\xCF";
         case RS485_LOOP3_FAULT_SMOKE: return "\xD1\xCC\xCE\xED\xCE\xDB\xC8\xBE\xB9\xCA\xD5\xCF";

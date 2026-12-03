@@ -39,7 +39,8 @@ typedef enum
     BSP_PRINTER_DEVICE_DUAL_OUTPUT,       /* FCM-1012双路输出模块 */
     BSP_PRINTER_DEVICE_FAN_BUTTON,        /* 风机启停按钮 */
     BSP_PRINTER_DEVICE_SPRAY_BUTTON,      /* 灭火装置启停按钮 */
-    BSP_PRINTER_DEVICE_FAN_CONTROLLER     /* IG3302-DC风机控制器 */
+    BSP_PRINTER_DEVICE_FAN_CONTROLLER,    /* IG3302-DC风机控制器 */
+    BSP_PRINTER_DEVICE_PYROLYSIS          /* LD7100：打印简称“热解粒子” */
 }BspPrinterDeviceType;
 
 /*
@@ -68,7 +69,9 @@ typedef enum
     BSP_PRINTER_EVENT_BRANCH3_SHORT,     /* 隔离器支路3短路 */
     BSP_PRINTER_EVENT_FAN1_FAULT,        /* 风机1故障 */
     BSP_PRINTER_EVENT_FAN2_FAULT,        /* 风机2故障 */
-    BSP_PRINTER_EVENT_DEVICE_FAULT       /* 未细分的设备故障 */
+    BSP_PRINTER_EVENT_DEVICE_FAULT,      /* 未细分的设备故障 */
+    BSP_PRINTER_EVENT_WARNING,           /* LD7100预警 */
+    BSP_PRINTER_EVENT_FIRE               /* LD7100火警 */
 }BspPrinterEventType;
 
 /*
