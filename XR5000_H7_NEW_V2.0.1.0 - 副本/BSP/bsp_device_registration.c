@@ -37,6 +37,10 @@ static uint16_t g_scanned_count[4U];
 static uint16_t g_pending_new_count[4U];
 static uint16_t g_saved_new_count[4U];
 static uint8_t g_probe_attempts[4U]; /* 当前地址尝试次数 */
+static uint8_t g_seen_unidentified[4U]; /* 重试期间保留曾有效应答的证据 */
+static uint8_t g_send_failures[4U];
+static uint8_t g_incomplete_mask;
+static uint8_t g_send_failure_mask;
 static uint8_t g_active_mask;
 static uint8_t g_loaded;
 static DeviceRegScanState g_state = DEVICE_REG_SCAN_IDLE;
@@ -121,6 +125,10 @@ uint8_t DeviceReg_StartScan(uint8_t loop_mask)
     }
     memcpy(&g_candidate, &g_saved, sizeof(g_candidate));
     g_active_mask = loop_mask;
+    g_incomplete_mask = 0U;
+    g_send_failure_mask = 0U;
+    memset(g_seen_unidentified, 0, sizeof(g_seen_unidentified));
+    memset(g_send_failures, 0, sizeof(g_send_failures));
     memset(g_pending_new_count, 0, sizeof(g_pending_new_count));
     memset(g_saved_new_count, 0, sizeof(g_saved_new_count));
     for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
@@ -146,12 +154,15 @@ uint8_t DeviceReg_Clear(uint8_t loop_mask)
     loop_mask &= DEVICE_REG_ALL_MASK;
     if(loop_mask == 0U) return 0U;
     taskENTER_CRITICAL();
-    if(g_state == DEVICE_REG_SCAN_SAVING)
+    /* 扫描或保存期间拒绝清除，避免中断其他回路及丢失未保存结果。 */
+    if(g_state == DEVICE_REG_SCAN_RUNNING || g_state == DEVICE_REG_SCAN_SAVING)
     {
         taskEXIT_CRITICAL();
         return 0U;
     }
     g_active_mask = 0U;
+    g_incomplete_mask = 0U;
+    g_send_failure_mask = 0U;
     memset(g_inflight_address, 0, sizeof(g_inflight_address));
     memset(g_pending_new_count, 0, sizeof(g_pending_new_count));
     memset(g_saved_new_count, 0, sizeof(g_saved_new_count));
@@ -205,6 +216,35 @@ void DeviceReg_CancelProbe(uint8_t loop, uint8_t address)
     taskEXIT_CRITICAL();
 }
 
+/* 主机发送异常与设备无应答分开处理，不修改正式设备的状态或掉线计数。 */
+void DeviceReg_ReportSendFailure(uint8_t loop, uint8_t address)
+{
+    uint8_t mask;
+    if(address == 0U || address > DeviceRegMaxAddress(loop)) return;
+    mask = (uint8_t)(1U << (loop - 1U));
+    taskENTER_CRITICAL();
+    if(g_state == DEVICE_REG_SCAN_RUNNING && (g_active_mask & mask) != 0U &&
+       g_inflight_address[loop] == address)
+    {
+        g_inflight_address[loop] = 0U;
+        if(++g_send_failures[loop] >= DEVICE_REG_SEND_FAILURE_LIMIT)
+        {
+            g_incomplete_mask |= mask;
+            g_send_failure_mask |= mask;
+            g_active_mask &= (uint8_t)~mask;
+            g_revision++;
+            if(g_active_mask == 0U)
+                g_state = memcmp(g_candidate.product_code, g_saved.product_code,
+                                 sizeof(g_saved.product_code)) != 0 ?
+                          DEVICE_REG_SCAN_SAVING : DEVICE_REG_SCAN_DONE;
+        }
+    }
+    taskEXIT_CRITICAL();
+}
+
+uint8_t DeviceReg_GetIncompleteMask(void) { return g_incomplete_mask; }
+uint8_t DeviceReg_GetSendFailureMask(void) { return g_send_failure_mask; }
+
 void DeviceReg_CompleteProbe(uint8_t loop, uint8_t address,
                             DeviceRegProbeResult result, uint16_t product_code)
 {
@@ -220,6 +260,11 @@ void DeviceReg_CompleteProbe(uint8_t loop, uint8_t address,
         taskEXIT_CRITICAL();
         return;
     }
+    g_send_failures[loop] = 0U; /* 已完成发送，结束连续主机发送异常周期 */
+    if(result == DEVICE_REG_PROBE_UNIDENTIFIED ||
+       (result == DEVICE_REG_PROBE_IDENTIFIED &&
+        DeviceRegistry_IsSupportedOnLoop(product_code, loop) == 0U))
+        g_seen_unidentified[loop] = 1U;
     /* 每次失败释放在途标志，重试重新排队，不连续占用总线。 */
     if(result != DEVICE_REG_PROBE_IDENTIFIED ||
        DeviceRegistry_IsSupportedOnLoop(product_code, loop) == 0U)
@@ -240,11 +285,12 @@ void DeviceReg_CompleteProbe(uint8_t loop, uint8_t address,
             g_pending_new_count[loop]++;
         g_candidate.product_code[loop][address] = product_code;
     }
-    else if(result == DEVICE_REG_PROBE_UNIDENTIFIED ||
+    else if(g_seen_unidentified[loop] != 0U || result == DEVICE_REG_PROBE_UNIDENTIFIED ||
             result == DEVICE_REG_PROBE_IDENTIFIED)
         g_observation[loop][address] = DEVICE_REG_OBSERVATION_UNIDENTIFIED;
     else
         g_observation[loop][address] = DEVICE_REG_OBSERVATION_NO_RESPONSE;
+    g_seen_unidentified[loop] = 0U;
     g_scanned_count[loop]++;
     /* 未登记地址的进度由统计刷新，不触发无关的登记详情整页重绘。 */
     if(g_saved.product_code[loop][address] != 0U) g_revision++;
@@ -277,6 +323,7 @@ void DeviceReg_ServiceSave(void)
             uint8_t mask = (uint8_t)(1U << (loop - 1U));
             if((g_active_mask & mask) != 0U && GetLoopEnableState(loop) == 0U)
             {
+                g_incomplete_mask |= mask; /* 保留中途停止原因，重新启用也不丢失 */
                 g_active_mask &= (uint8_t)~mask;
                 g_inflight_address[loop] = 0U;
                 g_probe_attempts[loop] = 0U;

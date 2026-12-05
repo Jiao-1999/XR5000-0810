@@ -746,7 +746,7 @@ static uint8_t MBus1StartRegistrationProbe(void)
         g_mbus1_transaction_identify_stage = MBUS1_STAGE_COMPLETE;
         g_mbus1_transaction_tick = 0U;
         taskEXIT_CRITICAL();
-        DeviceReg_CancelProbe(DEVICE_REG_LOOP1, addr);
+        DeviceReg_ReportSendFailure(DEVICE_REG_LOOP1, addr);
         return 0U;
     }
     g_mbus1_transaction_tick = osKernelGetTickCount();

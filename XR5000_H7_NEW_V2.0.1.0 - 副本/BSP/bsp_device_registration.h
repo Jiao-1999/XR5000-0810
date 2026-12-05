@@ -10,6 +10,8 @@
 #define DEVICE_REG_ALL_MASK 0x07U
 /* 每地址最多3次身份问询（首发+2次重试），仍由原回路调度公平发送。 */
 #define DEVICE_REG_PROBE_MAX_ATTEMPTS 3U
+/* 主机发送失败独立计数；达上限终止该回路本轮登记，不判设备掉线。 */
+#define DEVICE_REG_SEND_FAILURE_LIMIT 3U
 #define DEVICE_REG_MAX_ADDRESS 110U
 #define DEVICE_REG_MAX_ENTRIES 273U
 
@@ -61,6 +63,11 @@ uint8_t DeviceReg_StartScan(uint8_t loop_mask);
 uint8_t DeviceReg_Clear(uint8_t loop_mask);
 uint8_t DeviceReg_TakeProbe(uint8_t loop, uint8_t *address);
 void DeviceReg_CancelProbe(uint8_t loop, uint8_t address);
+/* 真正发送失败/发送完成超时专用，临时让行和主动取消仍用CancelProbe。 */
+void DeviceReg_ReportSendFailure(uint8_t loop, uint8_t address);
+/* 本轮未完成/发送异常回路位图，重新扫描或清登记时清除。 */
+uint8_t DeviceReg_GetIncompleteMask(void);
+uint8_t DeviceReg_GetSendFailureMask(void);
 void DeviceReg_CompleteProbe(uint8_t loop, uint8_t address,
                             DeviceRegProbeResult result, uint16_t product_code);
 void DeviceReg_ServiceSave(void);

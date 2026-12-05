@@ -604,7 +604,7 @@ static uint8_t start_registration_probe(uint32_t now)
     status = start_transaction(frame, address, RS485_STAGE_NATIONAL, 0U, now);
     if(status != HAL_OK)
     {
-        DeviceReg_CancelProbe(DEVICE_REG_LOOP3, address);
+        DeviceReg_ReportSendFailure(DEVICE_REG_LOOP3, address);
         release_transaction();
         return 0U;
     }
@@ -767,7 +767,7 @@ static void process_transaction_tx_state(void)
     g_rs4853_uart_diag.tx_fail_count++;
     g_rs4853_uart_diag.tx_complete_timeout_count++;
     if(g_transaction_registration != 0U)
-        DeviceReg_CancelProbe(DEVICE_REG_LOOP3, addr);
+        DeviceReg_ReportSendFailure(DEVICE_REG_LOOP3, addr);
     if(g_transaction_threshold != 0U)
     {
         DeviceThreshold_HandleTimeout();

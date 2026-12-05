@@ -3146,6 +3146,10 @@ static void HmiRegistrationRefresh93(uint8_t force)
 {
     static uint8_t rendered_clear_armed = 0U;
     static uint8_t rendered_enabled_mask = 0xFFU;
+    static uint8_t rendered_incomplete_mask = 0xFFU;
+    static uint8_t rendered_send_failure_mask = 0xFFU;
+    uint8_t incomplete_mask = DeviceReg_GetIncompleteMask();
+    uint8_t send_failure_mask = DeviceReg_GetSendFailureMask();
     uint8_t enabled_mask = 0U;
     static const uint16_t control[3U][5U] = {
         {7U, 8U, 9U, 10U, 11U},
@@ -3160,7 +3164,10 @@ static void HmiRegistrationRefresh93(uint8_t force)
     state = DeviceReg_GetState();
     for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
         if(GetLoopEnableState(loop) != 0U) enabled_mask |= (uint8_t)(1U << (loop - 1U));
-    if(enabled_mask != rendered_enabled_mask) force = 1U;
+    if(enabled_mask != rendered_enabled_mask || incomplete_mask != rendered_incomplete_mask ||
+       send_failure_mask != rendered_send_failure_mask) force = 1U;
+    rendered_incomplete_mask = incomplete_mask;
+    rendered_send_failure_mask = send_failure_mask;
     rendered_enabled_mask = enabled_mask;
     for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
     {
@@ -3202,6 +3209,7 @@ static void HmiRegistrationRefresh93(uint8_t force)
        rendered_clear_armed != g_registration_clear_armed ||
        g_registration_display_valid == 0U)
     {
+        char exception_text[80U];
         const char *status = "登记未开始";
         if(state == DEVICE_REG_SCAN_RUNNING) status =
             (g_registration_selected_mask & (uint8_t)~enabled_mask) != 0U ? "扫描中，禁用回路跳过" : "登记扫描中";
@@ -3209,6 +3217,19 @@ static void HmiRegistrationRefresh93(uint8_t force)
         else if(state == DEVICE_REG_SCAN_DONE) status =
             (g_registration_selected_mask & (uint8_t)~enabled_mask) != 0U ? "登记完成，禁用回路跳过" : "登记完成";
         else if(state == DEVICE_REG_SCAN_SAVE_ERROR) status = "登记保存失败，请重试";
+        /* 本轮异常原因保留到重新扫描或清除，不因重新启用回路而消失。 */
+        if(state != DEVICE_REG_SCAN_SAVE_ERROR && send_failure_mask != 0U)
+        {
+            uint8_t failed_loop;
+            for(failed_loop = 1U; failed_loop <= 3U; failed_loop++)
+                if((send_failure_mask & (uint8_t)(1U << (failed_loop - 1U))) != 0U) break;
+            snprintf(exception_text, sizeof(exception_text),
+                     state == DEVICE_REG_SCAN_RUNNING ? "回路%u发送异常，其余扫描中" : "回路%u发送异常，登记未完成",
+                     failed_loop);
+            status = exception_text;
+        }
+        else if(state != DEVICE_REG_SCAN_SAVE_ERROR && incomplete_mask != 0U)
+            status = state == DEVICE_REG_SCAN_RUNNING ? "登记中，部分回路已中止" : "登记未完成，请重新扫描";
         if(g_registration_clear_armed != 0U)
             status = "再次点击，确认清除登记";
         SetTextValue(93U, 2U, (uint8_t *)status);
@@ -6445,7 +6466,16 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 			else if(control_id == 55U)
 			{
 				uint32_t now = osKernelGetTickCount();
-				if(g_registration_clear_armed == 0U ||
+                DeviceRegScanState registration_state = DeviceReg_GetState();
+                /* 忙碌时不进入二次确认；底层仍会再次校验，避免状态切换竞态。 */
+                if(registration_state == DEVICE_REG_SCAN_RUNNING ||
+                   registration_state == DEVICE_REG_SCAN_SAVING)
+                {
+                    g_registration_clear_armed = 0U;
+                    SetTextValue(93U, 2U, registration_state == DEVICE_REG_SCAN_RUNNING ?
+                                 "登记扫描中，请完成后再清除" : "登记正在保存，请稍候");
+                }
+				else if(g_registration_clear_armed == 0U ||
 				   (uint32_t)(now - g_registration_clear_tick) >= 3000U)
 				{
 					g_registration_clear_armed = 1U;
@@ -6456,7 +6486,7 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 				{
 					g_registration_clear_armed = 0U;
 					if(DeviceReg_Clear(g_registration_selected_mask) == 0U)
-						SetTextValue(93U, 2U, "登记正在保存，请稍候");
+						SetTextValue(93U, 2U, "登记任务进行中，请稍候再清除");
 					else HmiRegistrationRefresh93(1U);
 				}
 				setkey_Value(93U, 55U, 0U);

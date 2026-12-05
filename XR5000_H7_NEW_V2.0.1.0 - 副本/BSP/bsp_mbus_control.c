@@ -2163,7 +2163,7 @@ static uint8_t MBusCtrl_TryStartRegistrationProbe(void)
     frame[7] = (uint8_t)(crc >> 8);
     if(MBusCtrl_SendFrame(frame, sizeof(frame)) != HAL_OK)
     {
-        DeviceReg_CancelProbe(DEVICE_REG_LOOP2, address);
+        DeviceReg_ReportSendFailure(DEVICE_REG_LOOP2, address);
         return 0U;
     }
     g_mbus_poll_active_addr = address;
