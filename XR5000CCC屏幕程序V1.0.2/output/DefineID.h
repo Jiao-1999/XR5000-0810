@@ -11167,6 +11167,8 @@
 
 #define  _MENU_设备自动登记_MENU1                                                   77
 
+#define  _TXT_DIS__设备自动登记_TEXT_DISPLAY2                                        2
+
 //画面主界面设备检查的背景图片
 #define  _IMG_主界面设备检查                                                          8
 
