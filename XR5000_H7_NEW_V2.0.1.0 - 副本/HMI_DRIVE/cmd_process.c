@@ -1470,6 +1470,12 @@ static uint16_t g_registration_detail_count = 0U;
 static DeviceRegStats g_registration_display_stats[3U];
 static DeviceRegScanState g_registration_display_state = DEVICE_REG_SCAN_IDLE;
 static uint8_t g_registration_display_valid = 0U;
+/* 控件33短提示保持3秒，只有UI任务发送文字，避免并发抢写按钮标题。 */
+#define HMI_REGISTRATION_NOTICE_MS 3000U
+static char g_registration_notice6[48U] = "已登记设备上线";
+static uint32_t g_registration_notice6_tick;
+static uint32_t g_registration_notice6_revision;
+static uint8_t g_registration_notice6_temporary;
 #define HMI_DEVICE_QUERY_SCREEN_ADDRESS 91U
 #define HMI_DEVICE_QUERY_SCREEN_TYPE    92U
 #define HMI_DEVICE_QUERY_ROWS           20U
@@ -3142,6 +3148,48 @@ const uint8_t point_type_detect_button_online_ctrl_val_map[] = {
 
 // static uint8_t g_screen69_page = 0;
 
+/* 仅更新提示内存；空指针表示恢复按钮标题。 */
+static void HmiRegistrationSetNotice6(const char *text)
+{
+    uint32_t now = osKernelGetTickCount();
+    taskENTER_CRITICAL();
+    snprintf(g_registration_notice6, sizeof(g_registration_notice6), "%s",
+             text != 0 ? text : "已登记设备上线");
+    g_registration_notice6_tick = now;
+    g_registration_notice6_temporary = text != 0 ? 1U : 0U;
+    g_registration_notice6_revision++;
+    taskEXIT_CRITICAL();
+}
+
+/* UI任务负责超时恢复及按变化刷新，离开画面6后不发送。 */
+static void HmiRegistrationRefreshNotice6(void)
+{
+    static uint32_t rendered_revision = 0xFFFFFFFFUL;
+    char text[sizeof(g_registration_notice6)];
+    uint32_t revision;
+    uint32_t now;
+    if(current_screen_id != 6U) return;
+    taskENTER_CRITICAL();
+    now = osKernelGetTickCount();
+    if(g_registration_notice6_temporary != 0U &&
+       (uint32_t)(now - g_registration_notice6_tick) >= HMI_REGISTRATION_NOTICE_MS)
+    {
+        strcpy(g_registration_notice6, "已登记设备上线");
+        g_registration_notice6_temporary = 0U;
+        g_registration_notice6_revision++;
+    }
+    revision = g_registration_notice6_revision;
+    if(revision == rendered_revision)
+    {
+        taskEXIT_CRITICAL();
+        return;
+    }
+    memcpy(text, g_registration_notice6, sizeof(text));
+    taskEXIT_CRITICAL();
+    SetTextValue(6U, 33U, (uint8_t *)text);
+    rendered_revision = revision;
+}
+
 static void HmiRegistrationRefresh93(uint8_t force)
 {
     static uint8_t rendered_clear_armed = 0U;
@@ -3335,6 +3383,7 @@ void NotifyScreen(uint16 screen_id)
 {
 	uint16_t prev_screen_id = current_screen_id; /* XR5000_MONITOR_RETURN_NAV_CHANGE_20260802 */
 	AccessLevel_t protected_level;
+	if(screen_id == 6U && prev_screen_id != 6U) HmiRegistrationSetNotice6(0);
 	if(screen_id == 6U && (prev_screen_id == 1U || prev_screen_id == 68U))
 		g_screen6_return_screen = prev_screen_id;
     if(prev_screen_id == 69U && screen_id == 6U &&
@@ -4975,6 +5024,7 @@ void UpdateUI(void)
 	uint8_t ig3302_fault_sum = 0;
 	uint8_t shield_sum = 0; // 屏蔽总数
 	uint32_t curr_time_stamp = osKernelGetTickCount(); /* system tick */
+	HmiRegistrationRefreshNotice6();
 	DeviceReg_ServiceSave();
 	HmiRegistrationRefresh93(0U);
 	DeviceAliasHmiScreenUpdate(current_screen_id);
@@ -6251,13 +6301,14 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 				uint16_t count;
 				uint16_t index;
 				uint16_t new_count = 0U;
+                uint16_t skipped_count = 0U;
 				uint8_t changed[3U] = {0U};
 				uint8_t message[72U];
 				DeviceRegScanState reg_state = DeviceReg_GetState();
 				if(reg_state == DEVICE_REG_SCAN_RUNNING ||
 				   reg_state == DEVICE_REG_SCAN_SAVING)
 				{
-					SetTextValue(6U, 33U, "登记正在扫描或保存，请稍候");
+					HmiRegistrationSetNotice6("登记忙，请稍候");
 					setkey_Value(6U, 34U, 0U);
 					return;
 				}
@@ -6269,7 +6320,7 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 				{
 					uint8_t loop = g_registration_detail_entries[index].loop;
 					uint8_t address = g_registration_detail_entries[index].address;
-					if(GetLoopEnableState(loop) == 0U) continue;
+					if(GetLoopEnableState(loop) == 0U) { skipped_count++; continue; }
 					if(loop == 1U && getPointTypeMixtureSettingOnlieState(address) == 0U)
 					{
 						PointTypeMixtureOnlieStateSingleSetting(address, 1U);
@@ -6295,9 +6346,19 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 				SyncMonitorSwitchSnapshot();
 				BspScreenArrowSite(&bkcnc);
 				home_statistics_force_refresh = 1U;
-				snprintf((char *)message, sizeof(message),
-				         "已登记设备新上线:%u台", new_count);
-				SetTextValue(6U, 33U, message);
+                if(count == 0U) HmiRegistrationSetNotice6("暂无登记设备");
+                else if(skipped_count == count) HmiRegistrationSetNotice6("登记回路已禁用");
+                else if(skipped_count != 0U)
+                {
+                    snprintf((char *)message, sizeof(message), "上线%u台，跳过禁用", new_count);
+                    HmiRegistrationSetNotice6((char *)message);
+                }
+                else if(new_count != 0U)
+                {
+                    snprintf((char *)message, sizeof(message), "新上线：%u台", new_count);
+                    HmiRegistrationSetNotice6((char *)message);
+                }
+                else HmiRegistrationSetNotice6("设备均已上线");
 				setkey_Value(6U, 34U, 0U);
 			}
 			else if(control_id == 5)
@@ -7849,7 +7910,7 @@ void NotifyMenu(uint16 screen_id, uint16 control_id, uint8 item, uint8 state)
 			{
 				case 0:
                     /* 自动登记入口控制 */
-                    // HmiOpenProtectedPage(ACCESS_LEVEL_III, 93U);
+                    HmiOpenProtectedPage(ACCESS_LEVEL_III, 93U);
 					break;
 				case 1:
 					/* 菜单入口已取得三级授权，画面6内操作不重复输密码。 */
