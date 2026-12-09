@@ -135,6 +135,8 @@ typedef enum
 	Loop3HydrogenFire = 13,
 	Loop1TempWarning = 14,
 	Loop1SmokeWarning = 15,
+    Loop3ParticleWarning = 20, /* LD7100独立预警，不属于CO/H2 */
+    Loop3ParticleFire = 21,    /* LD7100独立火警，不冒充烟雾/温度 */
 	AlarmCtrlKey = 6, // 报警器
 	
 	FeedBack1Press = 7,
@@ -729,6 +731,7 @@ uint8_t BJ_packjiyibuf_ch4[30][PACK_NUM_BACKUP];//2024-03-09增加，防止温度烟雾预
 // XR5000_LOOP3_CHANGE_20260726: HMI-layer memories for loop 3 one-shot records.
 static uint8_t rs485_detect_disconnect_memory[RS485_DETECT_MAX_DEVICES] = {0};
 static uint8_t rs485_detect_alarm_memory[RS485_DETECT_MAX_DEVICES][RS485_SENSOR_COUNT] = {0};
+static uint16_t ld7100_state_memory[RS485_DETECT_MAX_DEVICES] = {0}; /* 独立状态边沿记忆 */
 static uint8_t rs485_detect_pas_memory[RS485_DETECT_MAX_DEVICES] = {0};
 #define RS485_LOOP3_FAULT_OFFLINE        0U
 #define RS485_LOOP3_FAULT_TEMPERATURE    1U
@@ -738,6 +741,7 @@ static uint8_t rs485_detect_pas_memory[RS485_DETECT_MAX_DEVICES] = {0};
 #define RS485_LOOP3_FAULT_VOC            5U
 #define RS485_LOOP3_FAULT_CH4            6U
 #define RS485_LOOP3_FAULT_SMOKE_SENSOR    7U
+#define RS485_LOOP3_FAULT_LD7100          8U
 #define LOOP1_FAULT_OFFLINE               10U
 #define LOOP1_FAULT_TEMPERATURE           11U
 #define LOOP1_FAULT_SMOKE_POLLUTION       12U
@@ -1025,6 +1029,7 @@ void ClearDetectorHistoryData(void)
 	memset(BJ_packjiyibuf_ch4, 0, 30*PACK_NUM_BACKUP);
 	memset(rs485_detect_disconnect_memory, 0, sizeof(rs485_detect_disconnect_memory));
 	memset(rs485_detect_alarm_memory, 0, sizeof(rs485_detect_alarm_memory));
+    memset(ld7100_state_memory, 0, sizeof(ld7100_state_memory));
 	memset(rs485_detect_pas_memory, 0, sizeof(rs485_detect_pas_memory));
 	memset(mbus2_disconnect_memory, 0, sizeof(mbus2_disconnect_memory));
 	memset(ig3302_disconnect_memory, 0, sizeof(ig3302_disconnect_memory));
@@ -1455,6 +1460,7 @@ static uint8_t g_screen69_page = 0;
 static uint8_t g_screen69_force_redraw = 0;
 static uint8_t g_screen69_transition_pending = 0;
 static uint8_t screen69_circuit = 1; /* XR5000_SCREEN69_NAVIGATION_FIX_20260729: fixed circuit snapshot for one detail session. */
+static uint8_t g_screen69_ld7100_only = 0U; /* 仅68控件13入口启用，不改变其他入口列表 */
 static uint8_t g_screen69_return_screen = 6U; /* 记录画面69进入来源，保证返回原入口。 */
 static uint8_t g_registration_selected_mask = DEVICE_REG_ALL_MASK;
 static uint8_t g_registration_detail_mask = DEVICE_REG_ALL_MASK;
@@ -1466,6 +1472,12 @@ static uint16_t g_registration_detail_count = 0U;
 static DeviceRegStats g_registration_display_stats[3U];
 static DeviceRegScanState g_registration_display_state = DEVICE_REG_SCAN_IDLE;
 static uint8_t g_registration_display_valid = 0U;
+/* 控件33短提示保持3秒，只有UI任务发送文字，避免并发抢写按钮标题。 */
+#define HMI_REGISTRATION_NOTICE_MS 3000U
+static char g_registration_notice6[48U] = "已登记设备上线";
+static uint32_t g_registration_notice6_tick;
+static uint32_t g_registration_notice6_revision;
+static uint8_t g_registration_notice6_temporary;
 #define HMI_DEVICE_QUERY_SCREEN_ADDRESS 91U
 #define HMI_DEVICE_QUERY_SCREEN_TYPE    92U
 #define HMI_DEVICE_QUERY_ROWS           20U
@@ -1527,6 +1539,24 @@ static uint8_t GetCircuitOnlineList(uint8_t circuit, uint8_t *list, uint8_t max)
                 if (IG3302_IsConfigured(i) != 0U) list[count++] = i;
             }
             break;
+    }
+    return count;
+}
+
+/* 画面69专用列表：热解粒子入口保留已识别后的掉线设备；其他入口沿用原规则。
+ * 每次显示/翻页重新读取运行表，完成识别、设置上下线后自动增删，不增加总线查询。 */
+static uint8_t GetScreen69DeviceList(uint8_t circuit, uint8_t *list, uint8_t max)
+{
+    uint8_t addr;
+    uint8_t count = 0U;
+    if(list == NULL || max == 0U) return 0U;
+    if(g_screen69_ld7100_only == 0U) return GetCircuitOnlineList(circuit, list, max);
+    for(addr = 1U; addr < RS485_DETECT_MAX_DEVICES && count < max; addr++)
+    {
+        if(RS485Detect_GetOnline(addr) != 0U &&
+           RS485Detect_GetType(addr) == RS485_DETECT_TYPE_LD7100 &&
+           RS485Detect_GetProductCode(addr) == DEVICE_PRODUCT_LD7100)
+            list[count++] = addr;
     }
     return count;
 }
@@ -1769,6 +1799,8 @@ static const char *RS485DetectAlarmName(uint8_t alarm_type)
             return "H2高报";
 		case Voc:
 			return "VOC\xD4\xA4\xBE\xAF";
+		case Loop3ParticleWarning: return "预警";
+        case Loop3ParticleFire: return "火警";
 		case Loop3TempWarning:
 			return "\xCE\xC2\xB6\xC8\xD4\xA4\xBE\xAF";
 		case Loop3CarbonFire:
@@ -1822,6 +1854,7 @@ static uint8_t FormatRS485DetectFaultLine(uint8_t *buf, uint8_t sequence, PackCa
 		case RS485_LOOP3_FAULT_VOC: fault_name = "VOC传感器故障"; break;
         case RS485_LOOP3_FAULT_CH4: fault_name = "CH4传感器故障"; break;
         case RS485_LOOP3_FAULT_SMOKE_SENSOR: fault_name = "烟雾传感器故障"; break;
+        case RS485_LOOP3_FAULT_LD7100: fault_name = "综合故障"; break;
 		default: fault_name = "\xB5\xF4\xCF\xDF"; break;
 	}
 	sprintf((char*)buf, "%03d %d/%02d/%02d %02d:%02d:%02d \xB5\xDA\x33\xBB\xD8\xC2\xB7 %d\xBA\xC5 %s", sequence,
@@ -2111,8 +2144,19 @@ static void FormatScreen69DetectorText(uint8_t circuit, uint8_t addr, uint8_t *b
 		}
 		case 3:
 		{
-			uint16_t enable = RS485Detect_GetSensorEnable(addr);
-			uint8_t label[64];
+            uint16_t enable = RS485Detect_GetSensorEnable(addr);
+            uint8_t label[64];
+            if(RS485Detect_GetType(addr) == RS485_DETECT_TYPE_LD7100)
+            {
+                uint16_t raw;
+                uint8_t valid = RS485Detect_GetComprehensiveState(addr, &raw);
+                const char *status = RS485Detect_IsDisconnected(addr) ? "离线" :
+                    !valid ? "状态未确认" : raw == 1U ? "预警" : raw == 2U ? "火警" :
+                    raw == 8U ? "综合故障" : "正常";
+                snprintf(p, remain, "%02d%03d %s %s", circuit, addr,
+                    FormatDeviceAliasType(circuit, addr, "热解粒子探测器", label, sizeof(label)), status);
+                break;
+            }
 
 			n = snprintf(p, remain, "%02d%03d %s", circuit, addr,
 			             FormatDeviceAliasType(circuit, addr, "复合探测器",
@@ -3106,9 +3150,57 @@ const uint8_t point_type_detect_button_online_ctrl_val_map[] = {
 
 // static uint8_t g_screen69_page = 0;
 
+/* 仅更新提示内存；空指针表示恢复按钮标题。 */
+static void HmiRegistrationSetNotice6(const char *text)
+{
+    uint32_t now = osKernelGetTickCount();
+    taskENTER_CRITICAL();
+    snprintf(g_registration_notice6, sizeof(g_registration_notice6), "%s",
+             text != 0 ? text : "已登记设备上线");
+    g_registration_notice6_tick = now;
+    g_registration_notice6_temporary = text != 0 ? 1U : 0U;
+    g_registration_notice6_revision++;
+    taskEXIT_CRITICAL();
+}
+
+/* UI任务负责超时恢复及按变化刷新，离开画面6后不发送。 */
+static void HmiRegistrationRefreshNotice6(void)
+{
+    static uint32_t rendered_revision = 0xFFFFFFFFUL;
+    char text[sizeof(g_registration_notice6)];
+    uint32_t revision;
+    uint32_t now;
+    if(current_screen_id != 6U) return;
+    taskENTER_CRITICAL();
+    now = osKernelGetTickCount();
+    if(g_registration_notice6_temporary != 0U &&
+       (uint32_t)(now - g_registration_notice6_tick) >= HMI_REGISTRATION_NOTICE_MS)
+    {
+        strcpy(g_registration_notice6, "已登记设备上线");
+        g_registration_notice6_temporary = 0U;
+        g_registration_notice6_revision++;
+    }
+    revision = g_registration_notice6_revision;
+    if(revision == rendered_revision)
+    {
+        taskEXIT_CRITICAL();
+        return;
+    }
+    memcpy(text, g_registration_notice6, sizeof(text));
+    taskEXIT_CRITICAL();
+    SetTextValue(6U, 33U, (uint8_t *)text);
+    rendered_revision = revision;
+}
+
 static void HmiRegistrationRefresh93(uint8_t force)
 {
     static uint8_t rendered_clear_armed = 0U;
+    static uint8_t rendered_enabled_mask = 0xFFU;
+    static uint8_t rendered_incomplete_mask = 0xFFU;
+    static uint8_t rendered_send_failure_mask = 0xFFU;
+    uint8_t incomplete_mask = DeviceReg_GetIncompleteMask();
+    uint8_t send_failure_mask = DeviceReg_GetSendFailureMask();
+    uint8_t enabled_mask = 0U;
     static const uint16_t control[3U][5U] = {
         {7U, 8U, 9U, 10U, 11U},
         {13U, 14U, 15U, 16U, 17U},
@@ -3120,6 +3212,13 @@ static void HmiRegistrationRefresh93(uint8_t force)
     if(current_screen_id != 93U) return;
     DeviceReg_Init();
     state = DeviceReg_GetState();
+    for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
+        if(GetLoopEnableState(loop) != 0U) enabled_mask |= (uint8_t)(1U << (loop - 1U));
+    if(enabled_mask != rendered_enabled_mask || incomplete_mask != rendered_incomplete_mask ||
+       send_failure_mask != rendered_send_failure_mask) force = 1U;
+    rendered_incomplete_mask = incomplete_mask;
+    rendered_send_failure_mask = send_failure_mask;
+    rendered_enabled_mask = enabled_mask;
     for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
     {
         DeviceRegStats stats;
@@ -3149,7 +3248,9 @@ static void HmiRegistrationRefresh93(uint8_t force)
             g_registration_selected_mask == DEVICE_REG_ALL_MASK ? "全部回路" :
             (g_registration_selected_mask == 1U ? "回路1" :
              (g_registration_selected_mask == 2U ? "回路2" : "回路3")));
-        for(loop = 26U; loop <= 30U; loop++) clearTextValue(93U, loop);
+        SetTextValue(93U, 25U, "第4回路信息汇总");
+        SetTextValue(93U, 26U, "自动登记暂未接入");
+        for(loop = 27U; loop <= 30U; loop++) clearTextValue(93U, loop);
     }
     if(g_registration_clear_armed != 0U &&
        (uint32_t)(osKernelGetTickCount() - g_registration_clear_tick) >= 3000U)
@@ -3158,29 +3259,62 @@ static void HmiRegistrationRefresh93(uint8_t force)
        rendered_clear_armed != g_registration_clear_armed ||
        g_registration_display_valid == 0U)
     {
+        char exception_text[80U];
         const char *status = "登记未开始";
-        if(state == DEVICE_REG_SCAN_RUNNING) status = "登记扫描中";
+        if(state == DEVICE_REG_SCAN_RUNNING) status =
+            (g_registration_selected_mask & (uint8_t)~enabled_mask) != 0U ? "扫描中，禁用回路跳过" : "登记扫描中";
         else if(state == DEVICE_REG_SCAN_SAVING) status = "登记保存中";
-        else if(state == DEVICE_REG_SCAN_DONE) status = "登记完成";
+        else if(state == DEVICE_REG_SCAN_DONE) status =
+            (g_registration_selected_mask & (uint8_t)~enabled_mask) != 0U ? "登记完成，禁用回路跳过" : "登记完成";
         else if(state == DEVICE_REG_SCAN_SAVE_ERROR) status = "登记保存失败，请重试";
+        /* 本轮异常原因保留到重新扫描或清除，不因重新启用回路而消失。 */
+        if(state != DEVICE_REG_SCAN_SAVE_ERROR && send_failure_mask != 0U)
+        {
+            uint8_t failed_loop;
+            for(failed_loop = 1U; failed_loop <= 3U; failed_loop++)
+                if((send_failure_mask & (uint8_t)(1U << (failed_loop - 1U))) != 0U) break;
+            snprintf(exception_text, sizeof(exception_text),
+                     state == DEVICE_REG_SCAN_RUNNING ? "回路%u发送异常，其余扫描中" : "回路%u发送异常，登记未完成",
+                     failed_loop);
+            status = exception_text;
+        }
+        else if(state != DEVICE_REG_SCAN_SAVE_ERROR && incomplete_mask != 0U)
+            status = state == DEVICE_REG_SCAN_RUNNING ? "登记中，部分回路已中止" : "登记未完成，请重新扫描";
         if(g_registration_clear_armed != 0U)
-            status = "再次点击登记下线以确认";
-        SetTextValue(93U, 25U, (uint8_t *)status);
+            status = "再次点击，确认清除登记";
+        SetTextValue(93U, 2U, (uint8_t *)status);
         g_registration_display_state = state;
         rendered_clear_armed = g_registration_clear_armed;
     }
     g_registration_display_valid = 1U;
 }
 
+/* 登记只读正式上线标志，不参与报警/联动。 */
+static uint8_t HmiRegistrationIsFormal(const DeviceRegEntry *entry)
+{
+    if(entry->loop == 1U) return getPointTypeMixtureSettingOnlieState(entry->address) != 0U;
+    if(entry->loop == 2U) return MBusCtrl_GetOnline(entry->address) != 0U;
+    if(entry->loop == 3U) return RS485Detect_GetOnline(entry->address) != 0U;
+    return 0U;
+}
+
 static void HmiRegistrationRenderDetail(uint8_t force)
 {
     static uint8_t rendered_page = 0xFFU;
+    static uint8_t rendered_formal[DEVICE_REG_MAX_ENTRIES];
     static uint32_t rendered_revision = 0U;
     uint16_t start, end, index;
     uint8_t text[128U];
     uint32_t revision;
     if(current_screen_id != 69U || g_registration_detail_mode == 0U) return;
     revision = DeviceReg_GetRevision();
+    /* 正式上线变化独立于登记版本；只查RAM，不周期重复刷屏。 */
+    for(index = 0U; index < g_registration_detail_count; index++)
+        if(rendered_formal[index] != HmiRegistrationIsFormal(&g_registration_detail_entries[index]))
+        {
+            force = 1U;
+            break;
+        }
     if(force == 0U && rendered_page == g_screen69_page &&
        rendered_revision == revision) return;
     g_registration_detail_count = DeviceReg_List(g_registration_detail_mask,
@@ -3220,11 +3354,7 @@ static void HmiRegistrationRenderDetail(uint8_t force)
             scan_result = "本次扫描未应答";
         else if(entry->observation == DEVICE_REG_OBSERVATION_UNIDENTIFIED)
             scan_result = "本次型号未识别";
-        if((entry->loop == 1U &&
-            getPointTypeMixtureSettingOnlieState(entry->address) != 0U) ||
-           (entry->loop == 2U && MBusCtrl_GetOnline(entry->address) != 0U) ||
-           (entry->loop == 3U && RS485Detect_GetOnline(entry->address) != 0U))
-            formal = "正式上线";
+        if(HmiRegistrationIsFormal(entry) != 0U) formal = "正式上线";
         if(DeviceAlias_Get(entry->loop, entry->address,
                            entry->product_code, alias, sizeof(alias)) == DEVICE_ALIAS_MATCH)
             snprintf((char *)text, sizeof(text),
@@ -3242,6 +3372,8 @@ static void HmiRegistrationRenderDetail(uint8_t force)
     HmiTxBatchEnd();
     rendered_page = g_screen69_page;
     rendered_revision = revision;
+    for(index = 0U; index < g_registration_detail_count; index++)
+        rendered_formal[index] = HmiRegistrationIsFormal(&g_registration_detail_entries[index]);
 }
 
 /*! 
@@ -3253,6 +3385,7 @@ void NotifyScreen(uint16 screen_id)
 {
 	uint16_t prev_screen_id = current_screen_id; /* XR5000_MONITOR_RETURN_NAV_CHANGE_20260802 */
 	AccessLevel_t protected_level;
+	if(screen_id == 6U && prev_screen_id != 6U) HmiRegistrationSetNotice6(0);
 	if(screen_id == 6U && (prev_screen_id == 1U || prev_screen_id == 68U))
 		g_screen6_return_screen = prev_screen_id;
     if(prev_screen_id == 69U && screen_id == 6U &&
@@ -3270,6 +3403,8 @@ void NotifyScreen(uint16 screen_id)
         HmiSwitchScreen(68U);
         return;
     }
+    /* 离开69后释放本次专用筛选；其他页面不会继承热解粒子条件。 */
+    if(prev_screen_id == 69U && screen_id != 69U) g_screen69_ld7100_only = 0U;
     //TODO: 添加用户代码
     current_screen_id = screen_id;
 	BspRealtimeEvent_OnScreenChanged(prev_screen_id, screen_id, osKernelGetTickCount());
@@ -3309,17 +3444,19 @@ void NotifyScreen(uint16 screen_id)
         g_registration_detail_mode = 0U;
         g_registration_display_valid = 0U;
     }
-    if(screen_id == 69U)
+    if(screen_id == 69U && prev_screen_id != 69U)
     {
         if(prev_screen_id == 93U)
         {
             g_registration_detail_mode = 1U;
+            g_screen69_ld7100_only = 0U;
             g_screen69_return_screen = 93U;
             g_screen69_page = 0U;
         }
         else
         {
             g_registration_detail_mode = 0U;
+            if(prev_screen_id != 68U && prev_screen_id != 69U) g_screen69_ld7100_only = 0U;
             g_screen69_return_screen = (prev_screen_id == 68U) ? 68U : 6U;
         }
     }
@@ -3740,9 +3877,13 @@ void NotifyScreen(uint16 screen_id)
 			uint8_t online_count;
 			HmiTxBatchBegin();
 			SetScreenUpdateEnable(0);
-			sprintf((char *)temp_buff, "当前显示：第 %d 回路", screen69_circuit);
+			if(g_screen69_ld7100_only != 0U)
+                sprintf((char *)temp_buff, "当前显示：热解粒子探测器");
+            else
+                sprintf((char *)temp_buff, "当前显示：第 %d 回路", screen69_circuit);
 			SetTextValue(current_screen_id, 200, temp_buff);
-			sprintf((char *)temp_buff, "注:此界面仅显示已上线并在线探测器");
+			sprintf((char *)temp_buff, "%s", g_screen69_ld7100_only != 0U ?
+                "注:显示已设置上线的热解粒子探测器（含离线）" : "注:此界面仅显示已上线并在线探测器");
 			SetTextValue(69, 400, temp_buff);
 			sprintf((char *)temp_buff, "上一页");
 			SetTextValue(69, 500, temp_buff);
@@ -3755,12 +3896,14 @@ void NotifyScreen(uint16 screen_id)
 			{
 				clearTextValue(69 , i);//(画面ID,控件ID)
 			}
-			online_count = GetCircuitOnlineList(screen69_circuit, online_list, MBUS1_DEVICE_MAX_ADDR);
+			online_count = GetScreen69DeviceList(screen69_circuit, online_list, MBUS1_DEVICE_MAX_ADDR);
 			for(uint8_t i = 0; i < online_count && i < 20; i++)
 			{
 				FormatScreen69DetectorText(screen69_circuit, online_list[i], temp_buff);
 				SetTextValue(69, i + 1, temp_buff);
 			}
+			if(g_screen69_ld7100_only != 0U && online_count == 0U)
+                SetTextValue(69U, 1U, (uint8_t *)"暂无热解粒子探测器");
 			g_screen69_force_redraw = 1; /* XR5000_SCREEN69_ATOMIC_RENDER_20260729: refresh cache after atomic first draw. */
 			SetScreenUpdateEnable(1);
 			HmiTxBatchEnd();
@@ -3908,7 +4051,12 @@ static uint8_t CheckLoop3HasFault(uint8_t addr)
 {
 	uint8_t sensor;
 	uint8_t type = RS485Detect_GetType(addr);
-	if(RS485Detect_IsDisconnected(addr) != 0U) return 1U;
+    if(RS485Detect_IsDisconnected(addr) != 0U) return 1U;
+    if(type == RS485_DETECT_TYPE_LD7100)
+    {
+        uint16_t raw;
+        return RS485Detect_GetComprehensiveState(addr, &raw) != 0U && raw == 8U;
+    }
 	for(sensor = 0U; sensor < RS485_SENSOR_COUNT; sensor++)
 	{
 		if(RS485Detect_IsFaultState(type, sensor, RS485Detect_GetSensorState(addr, sensor)) != 0U) return 1U;
@@ -4971,6 +5119,7 @@ void UpdateUI(void)
 	uint8_t ig3302_fault_sum = 0;
 	uint8_t shield_sum = 0; // 屏蔽总数
 	uint32_t curr_time_stamp = osKernelGetTickCount(); /* system tick */
+	HmiRegistrationRefreshNotice6();
 	DeviceReg_ServiceSave();
 	HmiRegistrationRefresh93(0U);
 	DeviceAliasHmiScreenUpdate(current_screen_id);
@@ -5842,11 +5991,13 @@ void UpdateUI(void)
 	else if (current_screen_id == 69)
 	{
 		static Screen69CacheEntry g_screen69_cache[20] = {0};
+        static uint8_t empty_hint_shown = 0U;
 
 		if (g_screen69_force_redraw)
 		{
 			g_screen69_page = 0;
 			g_screen69_force_redraw = 0;
+            empty_hint_shown = 0U;
 			memset(g_screen69_cache, 0, sizeof(g_screen69_cache)); /* XR5000_SCREEN69_RESIDUAL_FIX_20260729: force redraw after screen entry. */
 		}
 
@@ -5858,7 +6009,8 @@ void UpdateUI(void)
 		uint8_t ctrl_idx, list_idx;
 
 		
-		online_count = GetCircuitOnlineList(screen69_circuit, online_list, MBUS1_DEVICE_MAX_ADDR);
+		online_count = GetScreen69DeviceList(screen69_circuit, online_list, MBUS1_DEVICE_MAX_ADDR);
+        if(online_count != 0U || g_screen69_ld7100_only == 0U) empty_hint_shown = 0U;
 
 		total_pages = (online_count + 19) / 20;
 		if (total_pages == 0)
@@ -5947,8 +6099,13 @@ void UpdateUI(void)
 			else if (screen69_circuit == 3)
 			{
 				uint16_t enable = RS485Detect_GetSensorEnable(addr);
-				uint16_t new_temper = (enable & (1 << 5)) ? RS485Detect_GetSensorValue(addr, RS485_SENSOR_TEMPERATURE) : 0;
-				uint8_t new_temper_state = (enable & (1 << 5)) ? RS485Detect_GetSensorState(addr, RS485_SENSOR_TEMPERATURE) : 0;
+                /* LD7100无传感器位图，以综合状态及有效性触发查询行刷新。 */
+                uint16_t raw = 0U;
+                uint8_t is_ld7100 = RS485Detect_GetType(addr) == RS485_DETECT_TYPE_LD7100;
+                uint8_t valid = is_ld7100 ? RS485Detect_GetComprehensiveState(addr, &raw) : 0U;
+                uint16_t new_temper = is_ld7100 ? raw : (enable & (1 << 5)) ? RS485Detect_GetSensorValue(addr, RS485_SENSOR_TEMPERATURE) : 0;
+                uint8_t new_temper_state = is_ld7100 ? (uint8_t)(0x80U | valid |
+                    (RS485Detect_IsDisconnected(addr) != 0U ? 2U : 0U)) : (enable & (1 << 5)) ? RS485Detect_GetSensorState(addr, RS485_SENSOR_TEMPERATURE) : 0;
 				uint8_t new_smoke = (enable & (1 << 0)) ? RS485Detect_GetSensorState(addr, RS485_SENSOR_SMOKE) : 0;
 				uint16_t new_co = (enable & (1 << 4)) ? RS485Detect_GetSensorValue(addr, RS485_SENSOR_CO) : 0;
 				uint16_t new_h2 = (enable & (1 << 2)) ? RS485Detect_GetSensorValue(addr, RS485_SENSOR_H2) : 0;
@@ -6007,6 +6164,11 @@ void UpdateUI(void)
 				g_screen69_cache[ctrl_idx].active = 0;
 			}
 		}
+        if(g_screen69_ld7100_only != 0U && online_count == 0U && empty_hint_shown == 0U)
+        {
+            SetTextValue(69U, 1U, (uint8_t *)"暂无热解粒子探测器");
+            empty_hint_shown = 1U;
+        }
 	}
 	// 新增加内容
 	InternalScreenLinkageMonitorUpdataUI(current_screen_id);
@@ -6236,13 +6398,14 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 				uint16_t count;
 				uint16_t index;
 				uint16_t new_count = 0U;
+                uint16_t skipped_count = 0U;
 				uint8_t changed[3U] = {0U};
 				uint8_t message[72U];
 				DeviceRegScanState reg_state = DeviceReg_GetState();
 				if(reg_state == DEVICE_REG_SCAN_RUNNING ||
 				   reg_state == DEVICE_REG_SCAN_SAVING)
 				{
-					SetTextValue(6U, 33U, "登记正在扫描或保存，请稍候");
+					HmiRegistrationSetNotice6("登记忙，请稍候");
 					setkey_Value(6U, 34U, 0U);
 					return;
 				}
@@ -6254,7 +6417,7 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 				{
 					uint8_t loop = g_registration_detail_entries[index].loop;
 					uint8_t address = g_registration_detail_entries[index].address;
-					if(GetLoopEnableState(loop) == 0U) continue;
+					if(GetLoopEnableState(loop) == 0U) { skipped_count++; continue; }
 					if(loop == 1U && getPointTypeMixtureSettingOnlieState(address) == 0U)
 					{
 						PointTypeMixtureOnlieStateSingleSetting(address, 1U);
@@ -6280,14 +6443,25 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 				SyncMonitorSwitchSnapshot();
 				BspScreenArrowSite(&bkcnc);
 				home_statistics_force_refresh = 1U;
-				snprintf((char *)message, sizeof(message),
-				         "已登记设备新上线:%u台", new_count);
-				SetTextValue(6U, 33U, message);
+                if(count == 0U) HmiRegistrationSetNotice6("暂无登记设备");
+                else if(skipped_count == count) HmiRegistrationSetNotice6("登记回路已禁用");
+                else if(skipped_count != 0U)
+                {
+                    snprintf((char *)message, sizeof(message), "上线%u台，跳过禁用", new_count);
+                    HmiRegistrationSetNotice6((char *)message);
+                }
+                else if(new_count != 0U)
+                {
+                    snprintf((char *)message, sizeof(message), "新上线：%u台", new_count);
+                    HmiRegistrationSetNotice6((char *)message);
+                }
+                else HmiRegistrationSetNotice6("设备均已上线");
 				setkey_Value(6U, 34U, 0U);
 			}
 			else if(control_id == 5)
 			{
-				screen69_circuit = pack_circuit; /* XR5000_SCREEN69_NAVIGATION_FIX_20260729: lock selected circuit before screen switch. */
+				g_screen69_ld7100_only = 0U;
+			screen69_circuit = pack_circuit; /* XR5000_SCREEN69_NAVIGATION_FIX_20260729: lock selected circuit before screen switch. */
 				g_screen69_transition_pending = 1; /* XR5000_SCREEN69_ATOMIC_RENDER_20260729: suppress page6 refresh until page69 confirmation. */
 				bsp_screen_switch_ctrl.target_screen = 69;
 				bsp_screen_switch_ctrl.switch_flag = 1;
@@ -6436,26 +6610,41 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 			if(control_id == 45U)
 			{
 				g_registration_clear_armed = 0U;
-				if(DeviceReg_StartScan(g_registration_selected_mask) == 0U)
-					SetTextValue(93U, 25U, "登记任务正在进行，请稍候");
+                uint8_t loop;
+                uint8_t enabled = 0U;
+                for(loop = DEVICE_REG_LOOP1; loop <= DEVICE_REG_LOOP3; loop++)
+                    if(GetLoopEnableState(loop) != 0U) enabled |= (uint8_t)(1U << (loop - 1U));
+                if((enabled & g_registration_selected_mask) == 0U)
+                    SetTextValue(93U, 2U, "所选回路均已禁用");
+                else if(DeviceReg_StartScan(g_registration_selected_mask) == 0U)
+                    SetTextValue(93U, 2U, "登记任务正在进行，请稍候");
 				else HmiRegistrationRefresh93(1U);
 				setkey_Value(93U, 45U, 0U);
 			}
 			else if(control_id == 55U)
 			{
 				uint32_t now = osKernelGetTickCount();
-				if(g_registration_clear_armed == 0U ||
+                DeviceRegScanState registration_state = DeviceReg_GetState();
+                /* 忙碌时不进入二次确认；底层仍会再次校验，避免状态切换竞态。 */
+                if(registration_state == DEVICE_REG_SCAN_RUNNING ||
+                   registration_state == DEVICE_REG_SCAN_SAVING)
+                {
+                    g_registration_clear_armed = 0U;
+                    SetTextValue(93U, 2U, registration_state == DEVICE_REG_SCAN_RUNNING ?
+                                 "登记扫描中，请完成后再清除" : "登记正在保存，请稍候");
+                }
+				else if(g_registration_clear_armed == 0U ||
 				   (uint32_t)(now - g_registration_clear_tick) >= 3000U)
 				{
 					g_registration_clear_armed = 1U;
 					g_registration_clear_tick = now;
-					SetTextValue(93U, 25U, "再次点击登记下线以确认");
+					SetTextValue(93U, 2U, "再次点击，确认清除登记");
 				}
 				else
 				{
 					g_registration_clear_armed = 0U;
 					if(DeviceReg_Clear(g_registration_selected_mask) == 0U)
-						SetTextValue(93U, 25U, "登记正在保存，请稍候");
+						SetTextValue(93U, 2U, "登记任务进行中，请稍候再清除");
 					else HmiRegistrationRefresh93(1U);
 				}
 				setkey_Value(93U, 55U, 0U);
@@ -6817,7 +7006,16 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 	}
 	else if(screen_id == 68U)
 	{
-		if(control_id == 6U && state == 1U)
+        if(control_id == 13U && state == 1U)
+        {
+            /* 电气火灾设备入口：仅查看回路3热解粒子，返回仍由69来源处理回68。 */
+            g_screen69_ld7100_only = 1U;
+            screen69_circuit = 3U;
+            g_screen69_page = 0U;
+            g_screen69_transition_pending = 1U;
+            HmiSwitchScreen(69U);
+        }
+		else if(control_id == 6U && state == 1U)
 		{
 			bsp_screen_switch_ctrl.target_screen = 71U;
 			bsp_screen_switch_ctrl.switch_flag = 1U;
@@ -7070,7 +7268,7 @@ void NotifyButton(uint16 screen_id, uint16 control_id, uint8  state)
 			uint8_t online_count;
 			uint8_t total_pages;
 
-			online_count = GetCircuitOnlineList(screen69_circuit, online_list, MBUS1_DEVICE_MAX_ADDR);
+			online_count = GetScreen69DeviceList(screen69_circuit, online_list, MBUS1_DEVICE_MAX_ADDR);
 			total_pages = (online_count + 19) / 20;
 			if (total_pages == 0)
 				total_pages = 1;
@@ -7766,7 +7964,7 @@ void NotifyMenu(uint16 screen_id, uint16 control_id, uint8 item, uint8 state)
 			else
 			{
 				HmiRegistrationRefresh93(1U);
-				SetTextValue(93U, 25U, "回路4尚未接入，不能登记");
+				SetTextValue(93U, 2U, "回路4尚未接入，不能登记");
 				return;
 			}
 			g_registration_clear_armed = 0U;
@@ -7808,7 +8006,8 @@ void NotifyMenu(uint16 screen_id, uint16 control_id, uint8 item, uint8 state)
 			switch(item)
 			{
 				case 0:
-					/* 自动登记入口暂时屏蔽，保留画面93和内部登记功能。 */
+                    /* 自动登记入口控制 */
+                    HmiOpenProtectedPage(ACCESS_LEVEL_III, 93U);
 					break;
 				case 1:
 					/* 菜单入口已取得三级授权，画面6内操作不重复输密码。 */
@@ -7866,6 +8065,7 @@ void NotifyMenu(uint16 screen_id, uint16 control_id, uint8 item, uint8 state)
 		else if(control_id == 22 && state == 1 && item == 0U)
 		{
 			/* 可燃气体设备查看固定进入回路3，复用画面69现有显示与翻页逻辑。 */
+            g_screen69_ld7100_only = 0U;
 			screen69_circuit = 3U;
 			g_screen69_page = 0U;
 			g_screen69_transition_pending = 1U;
@@ -13519,7 +13719,11 @@ static void InternalScreenShowRecord(BspScreenReadRecord_t *bsrr_entry)
 						
 						SetTextValue(temp_screen_id , retime_ctrl_id[i], show_buff); //刷新时间
 						// 状态显示
-						if(read_data[x_sector].fs_sys_fault[data_index].state == DISCONNECT)
+                        if(read_data[x_sector].fs_sys_fault[data_index].state == LD7100_DEVICE_FAULT)
+                            sprintf((char *)show_buff, "综合故障");
+                        else if(read_data[x_sector].fs_sys_fault[data_index].state == LD7100_DEVICE_RECOVERY)
+                            sprintf((char *)show_buff, "综合故障恢复");
+                        else if(read_data[x_sector].fs_sys_fault[data_index].state == DISCONNECT)
 						{
 							sprintf((char *)show_buff, "设备掉线");
 						}
@@ -13687,7 +13891,11 @@ static void InternalScreenShowRecord(BspScreenReadRecord_t *bsrr_entry)
 						SetTextValue(temp_screen_id , retime_ctrl_id[i], show_buff); //刷新时间
 						
 						// 状态显示
-						if(read_data[x_sector].fs_fire_alarm[data_index].fs_base.state == FIRGAS_ALARM)
+                        if(read_data[x_sector].fs_fire_alarm[data_index].fs_base.state == LD7100_WARNING)
+                            sprintf((char *)show_buff, "预警");
+                        else if(read_data[x_sector].fs_fire_alarm[data_index].fs_base.state == LD7100_FIRE)
+                            sprintf((char *)show_buff, "火警");
+                        else if(read_data[x_sector].fs_fire_alarm[data_index].fs_base.state == FIRGAS_ALARM)
 						{
 							sprintf((char *)show_buff, "可燃气体报警");
 						}
@@ -14437,6 +14645,29 @@ static void RS485Loop3RemoveWarning(uint8_t addr, uint8_t alarm_type)
 	DeletPackCabinForeWarn(&pcfws, RS485_DETECT_FLASH_ID, addr, alarm_type);
 }
 
+/* 只移除LD7100当前火警，首火警文字、灯及86事件仍由既有模块锁存到复位。 */
+static void LD7100RemoveCurrentFire(uint8_t addr)
+{
+    uint8_t i;
+    for(i = 0U; i < pcfas.self_bottom_point; i++)
+    {
+        if(pcfas.da[i].cluster_id == RS485_DETECT_FLASH_ID && pcfas.da[i].pack_id == addr &&
+           pcfas.alarm_type[i] == Loop3ParticleFire)
+        {
+            for(; i + 1U < pcfas.self_bottom_point; i++)
+            {
+                pcfas.detector_class[i] = pcfas.detector_class[i + 1U];
+                pcfas.da[i] = pcfas.da[i + 1U];
+                pcfas.atr[i] = pcfas.atr[i + 1U];
+                pcfas.alarm_type[i] = pcfas.alarm_type[i + 1U];
+            }
+            pcfas.self_bottom_point--;
+            fire_alarm_check_new_flag = 1U;
+            return;
+        }
+    }
+}
+
 static void RS485Loop3ClearCurrentState(uint8_t addr)
 {
 	for(uint8_t i = pcfs_buttom_point; i > 0U; i--)
@@ -14446,6 +14677,9 @@ static void RS485Loop3ClearCurrentState(uint8_t addr)
 			deletRecoveryRecord(index);
 	}
 	RS485Loop3RemoveWarning(addr, Loop3TempWarning); force_alarm_check_new_flag = 1;
+    RS485Loop3RemoveWarning(addr, Loop3ParticleWarning);
+    LD7100RemoveCurrentFire(addr);
+    ld7100_state_memory[addr] = 0U;
 	RS485Loop3RemoveWarning(addr, Carbon); force_alarm_check_new_flag = 1;
 	RS485Loop3RemoveWarning(addr, Hydrogen); force_alarm_check_new_flag = 1;
 	RS485Loop3RemoveWarning(addr, GasCarbonLowWarning); force_alarm_check_new_flag = 1;
@@ -14471,6 +14705,56 @@ static void RS485Loop3PostDisplayTransition(uint8_t addr, uint8_t detector_type,
 	else if(new_state == 8U && old_state != 8U)
 		MBusCtrl_PostFireDisplayEvent(3U, addr, detector_type, MBUS_FIRE_DISPLAY_ALARM_FAULT);
 }
+/* LD7100只转换自身综合状态，不触碰复合传感器数据和分区/逻辑执行。 */
+static uint8_t LD7100DataDeal(uint8_t addr)
+{
+    uint16_t raw;
+    uint16_t old = ld7100_state_memory[addr];
+    if(RS485Detect_GetComprehensiveState(addr, &raw) == 0U)
+        return RS485Loop3FindFault(addr, RS485_LOOP3_FAULT_LD7100) != 0xFFU;
+    if(old != raw)
+    {
+        if(old == 2U) LD7100RemoveCurrentFire(addr);
+        if(old == 1U)
+        {
+            RS485Loop3RemoveWarning(addr, Loop3ParticleWarning);
+            force_alarm_check_new_flag = 1U;
+        }
+        if(old == 8U)
+        {
+            RS485Loop3RemoveFault(addr, RS485_LOOP3_FAULT_LD7100, LD7100_DEVICE_RECOVERY);
+            StorageEvent_LogFault(addr, 116U, 3U, 0U, 1U);
+        }
+        getBM8563TimeToSystemTime();
+        if(raw == 1U)
+        {
+            if(pcfws.self_bottom_point < sizeof(pcfws.alarm_type))
+                StoragePackCabinForeWarnCore(&pcfws, RS485_DETECT_FLASH_ID, addr,
+                    Loop3ParticleWarning, old == 2U ? 0U : 1U);
+            force_alarm_check_new_flag = 1U;
+            BspAlarmDataSaveApp(FIRE_FLASH_SAVE, LD7100_WARNING, RS485_DETECT_FLASH_ID, addr, 0xFFFFU);
+        }
+        else if(raw == 2U)
+        {
+            if(pcfas.self_bottom_point < sizeof(pcfas.alarm_type))
+                StoragePackFireAlarm(&pcfas, RS485_DETECT_FLASH_ID, addr, Loop3ParticleFire);
+            fire_alarm_check_new_flag = 1U;
+            LatchFireAlarmLed();
+            beep_fire_ctrl |= 0xF0U;
+            silencers_state = 0U;
+            BspAlarmDataSaveApp(FIRE_FLASH_SAVE, LD7100_FIRE, RS485_DETECT_FLASH_ID, addr, 0xFFFFU);
+            StorageEvent_LogFire(addr, 116U, 3U, 0U);
+        }
+        else if(raw == 8U)
+        {
+            RS485Loop3AddFault(addr, RS485_LOOP3_FAULT_LD7100, LD7100_DEVICE_FAULT);
+            StorageEvent_LogFault(addr, 116U, 3U, 0U, 0U);
+        }
+        ld7100_state_memory[addr] = raw;
+    }
+    return RS485Loop3FindFault(addr, RS485_LOOP3_FAULT_LD7100) != 0xFFU;
+}
+
 static uint8_t RS485DetectDataDeal(PackCabinFaultStorage *pcfs_entry, uint8_t *pcfs_point)
 {
 	uint8_t fault_sum = 0;
@@ -14479,10 +14763,11 @@ static uint8_t RS485DetectDataDeal(PackCabinFaultStorage *pcfs_entry, uint8_t *p
 
 	for(uint8_t addr = 1; addr < RS485_DETECT_MAX_DEVICES; addr++)
 	{
-		if(RS485Detect_GetOnline(addr) == 0)
+		if(RS485Detect_GetOnline(addr) == 0 ||
+           (RS485Detect_GetType(addr) == RS485_DETECT_TYPE_LD7100 && DeviceDisableIsLoopAddressSet(3U, addr) != 0U))
 		{
 			/* XR5000_LOOP3_STATUS_FINALIZE_20260730: avoid repeated screen-59 refresh for inactive addresses. */
-			if(rs485_detect_disconnect_memory[addr] != 0U ||
+			if(ld7100_state_memory[addr] != 0U || rs485_detect_disconnect_memory[addr] != 0U ||
 				rs485_detect_alarm_memory[addr][RS485_SENSOR_TEMPERATURE] != 0U ||
 				rs485_detect_alarm_memory[addr][RS485_SENSOR_SMOKE] != 0U ||
 				rs485_detect_alarm_memory[addr][RS485_SENSOR_CO] != 0U ||
@@ -14505,7 +14790,7 @@ static uint8_t RS485DetectDataDeal(PackCabinFaultStorage *pcfs_entry, uint8_t *p
 				RS485Loop3AddFault(addr, RS485_LOOP3_FAULT_OFFLINE, DISCONNECT);
 				/* [试验 TST-B.2.5] 故障与恢复成对: 制造故障 -> 查记录 -> 排除故障 -> 再查记录
 				 *   判据: 故障发生产生 EVT 80, 恢复产生 EVT 100; 两者设备号一致且成对出现 */
-				StorageEvent_LogFault(addr, DEV_TYPE_MULTI_SENSOR, 3, 0, 0);
+				StorageEvent_LogFault(addr, RS485Detect_GetType(addr) == RS485_DETECT_TYPE_LD7100 ? 116U : DEV_TYPE_MULTI_SENSOR, 3, 0, 0);
 			}
 			continue;
 		}
@@ -14513,10 +14798,15 @@ static uint8_t RS485DetectDataDeal(PackCabinFaultStorage *pcfs_entry, uint8_t *p
 		if(rs485_detect_disconnect_memory[addr] != 0)
 		{
 			RS485Loop3RemoveFault(addr, RS485_LOOP3_FAULT_OFFLINE, DIS_RECOVERY);
-			StorageEvent_LogFault(addr, DEV_TYPE_MULTI_SENSOR, 3, 0, 1);
+			StorageEvent_LogFault(addr, RS485Detect_GetType(addr) == RS485_DETECT_TYPE_LD7100 ? 116U : DEV_TYPE_MULTI_SENSOR, 3, 0, 1);
 			rs485_detect_disconnect_memory[addr] = 0;
 		}
 
+        if(RS485Detect_GetType(addr) == RS485_DETECT_TYPE_LD7100)
+        {
+            fault_sum += LD7100DataDeal(addr);
+            continue;
+        }
 		uint8_t temp_state = RS485Detect_GetSensorState(addr, RS485_SENSOR_TEMPERATURE);
 		uint8_t smoke_state = RS485Detect_GetSensorState(addr, RS485_SENSOR_SMOKE);
 		uint8_t co_state = RS485Detect_GetSensorState(addr, RS485_SENSOR_CO);
@@ -16979,6 +17269,8 @@ static const char *FirstAlarmContentName(uint8_t alarm_type)
 {
 	switch(alarm_type)
 	{
+		case Loop3ParticleWarning:     return "预警";
+        case Loop3ParticleFire:        return "火警";
 		case Temperature:              return "温度火警";
 		case Smoke:                    return "烟雾火警";
 		case HandAlarm:                return "\xCA\xD6\xB6\xAF\xB1\xA8\xBE\xAF";

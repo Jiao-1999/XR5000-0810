@@ -57,6 +57,10 @@ static const uint8_t g_device_dual_output[]    = "\xCB\xAB\xC2\xB7\xCA\xE4\xB3\x
 static const uint8_t g_device_fan_button[]     = "\xB7\xE7\xBB\xFA\xB0\xB4\xC5\xA5";
 static const uint8_t g_device_spray_button[]   = "\xC5\xE7\xC8\xF7\xB0\xB4\xC5\xA5";
 static const uint8_t g_device_fan_controller[] = "\xB7\xE7\xBB\xFA\xBF\xD8\xD6\xC6\xC6\xF7";
+/* 热解粒子：仍使用GB2312透传，保持原打印帧格式。 */
+static const uint8_t g_device_pyrolysis[]      = "\xC8\xC8\xBD\xE2\xC1\xA3\xD7\xD3";
+static const uint8_t g_event_warning[]         = "\xD4\xA4\xBE\xAF";
+static const uint8_t g_event_fire[]            = "\xBB\xF0\xBE\xAF";
 
 /* GB2312 event labels. Mixed ASCII labels still fit the reserved eight columns. */
 static const uint8_t g_event_temp_alarm[]      = "\xCE\xC2\xB6\xC8\xB1\xA8\xBE\xAF";
@@ -108,6 +112,7 @@ static const uint8_t *PrinterDeviceLabel(uint8_t type)
         case BSP_PRINTER_DEVICE_FAN_BUTTON:     return g_device_fan_button;
         case BSP_PRINTER_DEVICE_SPRAY_BUTTON:   return g_device_spray_button;
         case BSP_PRINTER_DEVICE_FAN_CONTROLLER: return g_device_fan_controller;
+        case BSP_PRINTER_DEVICE_PYROLYSIS:      return g_device_pyrolysis;
         default:                                return g_device_unknown;
     }
 }
@@ -117,6 +122,8 @@ static const uint8_t *PrinterEventLabel(uint8_t type)
     switch(type)
     {
         case BSP_PRINTER_EVENT_TEMP_ALARM:     return g_event_temp_alarm;
+        case BSP_PRINTER_EVENT_WARNING:        return g_event_warning;
+        case BSP_PRINTER_EVENT_FIRE:           return g_event_fire;
         case BSP_PRINTER_EVENT_SMOKE_ALARM:    return g_event_smoke_alarm;
         case BSP_PRINTER_EVENT_MANUAL_ALARM:   return g_event_manual_alarm;
         case BSP_PRINTER_EVENT_CO_LOW:         return g_event_co_low;

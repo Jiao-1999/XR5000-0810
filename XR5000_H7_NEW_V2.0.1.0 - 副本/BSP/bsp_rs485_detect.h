@@ -42,6 +42,7 @@ typedef enum {
     RS485_DETECT_TYPE_XR8303  = 2,  /* XR8303: 烟雾+温度+CO+H2+VOC+压力 */
     RS485_DETECT_TYPE_XR8305  = 3,  /* XR8305: 与XR8303同布局 */
     RS485_DETECT_TYPE_DLYGWG = 4,
+    RS485_DETECT_TYPE_LD7100 = 5, /* 热解粒子：04/0x0021，独立综合状态 */
 } RS485DetectDeviceType;
 
 /* -------------------- 传感器索引(统一对外) -------------------- */
@@ -84,6 +85,8 @@ typedef struct {
     uint16_t sensor_enable;          /* 0x000F传感器启用位掩码 */
     uint16_t national_type_code;
     uint16_t product_code;
+    uint16_t comprehensive_state; /* LD7100原始综合状态，不占用复合传感器通道 */
+    uint32_t last_response_tick;  /* 最近有效正常轮询/识别回复的系统毫秒tick */
     uint16_t sensor_values[RS485_SENSOR_COUNT];  /* 传感器数值(温度/烟雾/CO等) */
     uint8_t  sensor_states[RS485_SENSOR_COUNT];  /* 传感器状态(0=正常/1=预警/2=报警/...) */
     uint8_t  alarm_memory[RS485_SENSOR_COUNT];   /* 报警记忆(0=正常, 1=已记录报警) */
@@ -108,6 +111,11 @@ int16_t  RS485Detect_GetTemperature(uint8_t addr);                /* 获取温度值(
 uint16_t RS485Detect_GetSensorEnable(uint8_t addr);               /* 获取传感器启用位掩码 */
 uint8_t  RS485Detect_GetSensorState(uint8_t addr, uint8_t sensor_idx); /* 获取传感器状态 */
 void     RS485Detect_ClearAlarmState(uint8_t addr);                /* 分区复位: 清该设备当前报警状态 */
+/* LD7100只读接口：始终填入最近原始值；仅已上线、已识别、未掉线且状态有效时返回1。
+ * 返回0时禁止将原始值当作当前正常；0/1/2/8分别为正常/预警/火警/综合故障。 */
+uint8_t RS485Detect_GetComprehensiveState(uint8_t addr, uint16_t *state);
+/* 最近一次有效回复tick（不是日期时间）；无有效回复返回0。 */
+uint32_t RS485Detect_GetLastResponseTick(uint8_t addr);
 uint8_t  RS485Detect_IsDisconnected(uint8_t addr);                /* 判断是否掉线(计数>=阈值) */
 uint8_t  RS485Detect_GetOnlineCount(void);
 uint8_t  RS485Detect_GetActiveCount(void);                        /* 回路3在线设备总数 */

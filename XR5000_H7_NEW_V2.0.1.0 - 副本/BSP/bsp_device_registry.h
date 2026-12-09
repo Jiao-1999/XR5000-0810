@@ -30,7 +30,8 @@ typedef enum
     DEVICE_PRODUCT_FCM1011       = 14,
     DEVICE_PRODUCT_FCM1012       = 15,
     DEVICE_PRODUCT_FAN_BUTTON    = 18,
-    DEVICE_PRODUCT_SPRAY_BUTTON  = 19
+    DEVICE_PRODUCT_SPRAY_BUTTON  = 19,
+    DEVICE_PRODUCT_LD7100        = 21  /* ÈÈ½âÁ£×ÓÌ½²âÆ÷ */
 } DeviceProductCode;
 
 typedef enum
@@ -51,7 +52,8 @@ typedef enum
     DEVICE_PARSER_FCM1012,
     DEVICE_PARSER_DLYGWG,
     DEVICE_PARSER_FAN_BUTTON,
-    DEVICE_PARSER_SPRAY_BUTTON
+    DEVICE_PARSER_SPRAY_BUTTON,
+    DEVICE_PARSER_LD7100
 } DeviceParserType;
 
 typedef enum

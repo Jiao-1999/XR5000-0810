@@ -474,6 +474,9 @@ static void MBus1FinishTransaction(uint8_t addr)
 static void MBus1CancelTransactionForLoopDisable(void)
 {
     uint8_t addr;
+    /* 禁用时归还登记请求，不能只清通信标志。 */
+    if(g_mbus1_registration_probe != 0U)
+        DeviceReg_CancelProbe(DEVICE_REG_LOOP1, g_mbus1_transaction_addr);
     if(g_mbus1_transaction_threshold != 0U) DeviceThreshold_HandleTimeoutForLoop(1U);
     g_mbus1_transaction_pending = 0U;
     g_mbus1_transaction_addr = 0U;
@@ -743,7 +746,7 @@ static uint8_t MBus1StartRegistrationProbe(void)
         g_mbus1_transaction_identify_stage = MBUS1_STAGE_COMPLETE;
         g_mbus1_transaction_tick = 0U;
         taskEXIT_CRITICAL();
-        DeviceReg_CancelProbe(DEVICE_REG_LOOP1, addr);
+        DeviceReg_ReportSendFailure(DEVICE_REG_LOOP1, addr);
         return 0U;
     }
     g_mbus1_transaction_tick = osKernelGetTickCount();

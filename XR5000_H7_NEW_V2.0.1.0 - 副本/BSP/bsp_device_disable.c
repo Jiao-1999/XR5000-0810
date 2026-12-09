@@ -424,6 +424,19 @@ uint8_t DeviceRegistryQuery(const DeviceIdentity *identity, DeviceInformation *i
         information->type = RS485Detect_GetType((uint8_t)identity->address) == RS485_DETECT_TYPE_UNKNOWN ?
                             DEVICE_TYPE_UNKNOWN : DEVICE_TYPE_MULTI_SENSOR;
         information->state = DEVICE_RUNTIME_NORMAL;
+        if(RS485Detect_GetType((uint8_t)identity->address) == RS485_DETECT_TYPE_LD7100)
+        {
+            uint16_t raw;
+            information->type = DEVICE_TYPE_PYROLYSIS;
+            /* 未取得有效状态前不可屏蔽，避免把尚未读取的0误认正常。 */
+            if(information->configured && !information->online) information->state = DEVICE_RUNTIME_OFFLINE;
+            else if(RS485Detect_GetComprehensiveState((uint8_t)identity->address, &raw) == 0U)
+                information->state = DEVICE_RUNTIME_FAULT;
+            else information->state = raw == 1U ? DEVICE_RUNTIME_WARNING :
+                                      raw == 2U ? DEVICE_RUNTIME_FIRE :
+                                      raw == 8U ? DEVICE_RUNTIME_FAULT : DEVICE_RUNTIME_NORMAL;
+            return information->exists;
+        }
         if(information->configured && !information->online) information->state = DEVICE_RUNTIME_OFFLINE;
         else
         {
@@ -461,6 +474,7 @@ static uint16_t DeviceDisableMapStorageType(DeviceRegistryType type)
 {
     switch(type)
     {
+        case DEVICE_TYPE_PYROLYSIS:    return 116U; /* LD7100协议国标码 */
         case DEVICE_TYPE_SMOKE:        return DEV_TYPE_SMOKE;       /* 感烟探测器 */
         case DEVICE_TYPE_TEMPERATURE:  return DEV_TYPE_TEMPERATURE; /* 感温探测器 */
         case DEVICE_TYPE_MULTI_SENSOR: return DEV_TYPE_MULTI_SENSOR;  /* 多传感复合探测器(表C.16=50) */
@@ -596,6 +610,7 @@ uint8_t DeviceDisableGetRecent(DeviceDisableRecent *output, uint8_t max_count)
 /* 设备类型→英文名称映射 */
 const char *DeviceDisableTypeText(DeviceRegistryType type)
 {
+    if(type == DEVICE_TYPE_PYROLYSIS) return "pyrolysis particle detector";
     if(type == DEVICE_TYPE_SMOKE) return "smoke detector";
     if(type == DEVICE_TYPE_TEMPERATURE) return "temperature detector";
     if(type == DEVICE_TYPE_MULTI_SENSOR) return "multi-sensor detector";
@@ -625,6 +640,7 @@ const char *DeviceDisableResultText(DeviceDisableResult result)
 /* 设备类型→GBK中文名称映射(用于HMI显示) */
 static const char *DeviceDisableTypeTextGbk(DeviceRegistryType type)
 {
+    if(type == DEVICE_TYPE_PYROLYSIS) return "热解粒子探测器";
     if(type == DEVICE_TYPE_SMOKE) return GBK_SMOKE;
     if(type == DEVICE_TYPE_TEMPERATURE) return GBK_TEMPERATURE;
     if(type == DEVICE_TYPE_MULTI_SENSOR) return GBK_MULTI;

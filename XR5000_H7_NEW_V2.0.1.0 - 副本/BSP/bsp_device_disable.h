@@ -25,7 +25,8 @@ typedef enum
     DEVICE_TYPE_UNKNOWN = 0,       /* 未知类型 */
     DEVICE_TYPE_SMOKE,             /* 烟雾探测器 */
     DEVICE_TYPE_TEMPERATURE,       /* 温度探测器 */
-    DEVICE_TYPE_MULTI_SENSOR       /* 复合探测器(多传感器) */
+    DEVICE_TYPE_MULTI_SENSOR,      /* 复合探测器(多传感器) */
+    DEVICE_TYPE_PYROLYSIS          /* LD7100热解粒子探测器 */
 } DeviceRegistryType;
 
 /* 设备运行时状态 */

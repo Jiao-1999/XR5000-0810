@@ -180,6 +180,7 @@ static uint8_t lookup_device_type(uint16_t product_code)
     if(parser == DEVICE_PARSER_XR8303) return RS485_DETECT_TYPE_XR8303;
     if(parser == DEVICE_PARSER_XR8305) return RS485_DETECT_TYPE_XR8305;
     if(parser == DEVICE_PARSER_DLYGWG) return RS485_DETECT_TYPE_DLYGWG;
+    if(parser == DEVICE_PARSER_LD7100) return RS485_DETECT_TYPE_LD7100;
     return RS485_DETECT_TYPE_UNKNOWN;
 }
 
@@ -207,6 +208,8 @@ static uint8_t get_register_count(uint8_t device_type)
         return 19;
     else if (device_type == RS485_DETECT_TYPE_XR8303 || device_type == RS485_DETECT_TYPE_XR8305)
         return 19;
+    else if (device_type == RS485_DETECT_TYPE_LD7100)
+        return 1; /* 04/0x0021综合状态 */
     else if (device_type == RS485_DETECT_TYPE_DLYGWG)
         return 1;  /* 0x0000 ~ 0x000B */
     return 0;
@@ -312,6 +315,8 @@ void RS485Detect_SetOnline(uint8_t addr, uint8_t state)
             g_devices[addr].identify_stage = RS485_STAGE_NATIONAL;
             g_devices[addr].national_type_code = 0U;
             g_devices[addr].product_code = 0U;
+            g_devices[addr].comprehensive_state = 0U;
+            g_devices[addr].last_response_tick = 0U;
             g_devices[addr].sensor_enable_confirmed = 0; 
             g_devices[addr].sensor_data_valid = 0; /* XR5000_GAS_SUMMARY_CHANGE_20260731 */
             g_devices[addr].device_type = RS485_DETECT_TYPE_UNKNOWN;
@@ -403,6 +408,28 @@ int16_t RS485Detect_GetTemperature(uint8_t addr)
 {
     return (int16_t)RS485Detect_GetSensorValue(addr, RS485_SENSOR_TEMPERATURE);
 }
+/* 只读LD7100综合状态：通信成功与业务状态有效分开，掉线/未知值不伪装正常。 */
+uint8_t RS485Detect_GetComprehensiveState(uint8_t addr, uint16_t *state)
+{
+    uint8_t valid;
+    if(state == NULL || addr == 0U || addr >= RS485_DETECT_MAX_DEVICES) return 0U;
+    /* 将原始值和有效性作为同一个快照读取，避免轮询任务更新到一半。 */
+    taskENTER_CRITICAL();
+    *state = g_devices[addr].comprehensive_state;
+    valid = g_devices[addr].device_type == RS485_DETECT_TYPE_LD7100 &&
+            g_devices[addr].type_confirmed != 0U && RS485Detect_IsOnline(addr) != 0U &&
+            GetLoopEnableState(3U) != 0U && g_devices[addr].sensor_data_valid != 0U;
+    taskEXIT_CRITICAL();
+    return valid;
+}
+
+/* 返回最近一次有效识别或轮询回复的tick；只读取RAM，不触发通信。 */
+uint32_t RS485Detect_GetLastResponseTick(uint8_t addr)
+{
+    if(addr == 0U || addr >= RS485_DETECT_MAX_DEVICES) return 0U;
+    return g_devices[addr].last_response_tick;
+}
+
 /* 获取传感器启用位掩码(0x000F寄存器值) */
 uint16_t RS485Detect_GetSensorEnable(uint8_t addr)
 {
@@ -524,6 +551,12 @@ uint8_t RS485Detect_GetAlarmCount(void)
     {
         if (!g_devices[i].online)
             continue;
+        if(g_devices[i].device_type == RS485_DETECT_TYPE_LD7100)
+        {
+            uint16_t state;
+            if(RS485Detect_GetComprehensiveState(i, &state) != 0U && (state == 1U || state == 2U)) count++;
+            continue;
+        }
         for (j = 0; j < alarm_count; j++)
         {
             uint8_t sensor = alarm_sensors[j];
@@ -551,7 +584,7 @@ static void build_modbus_read_cmd(uint8_t *buf, uint8_t addr, uint8_t reg_count)
     buf[0] = addr;
     buf[1] = 0x04;
     buf[2] = 0x00;
-    buf[3] = 0x0C;
+    buf[3] = g_devices[addr].device_type == RS485_DETECT_TYPE_LD7100 ? 0x21U : 0x0CU;
     buf[4] = 0x00;
     buf[5] = reg_count;
 
@@ -589,7 +622,7 @@ static uint8_t start_registration_probe(uint32_t now)
     status = start_transaction(frame, address, RS485_STAGE_NATIONAL, 0U, now);
     if(status != HAL_OK)
     {
-        DeviceReg_CancelProbe(DEVICE_REG_LOOP3, address);
+        DeviceReg_ReportSendFailure(DEVICE_REG_LOOP3, address);
         release_transaction();
         return 0U;
     }
@@ -614,6 +647,7 @@ static void mark_communication_success(uint8_t addr)
 {
     RS485DetectDevice *dev = &g_devices[addr];
 
+    dev->last_response_tick = osKernelGetTickCount();
     if(dev->disconnect_count >= RS485_DETECT_DISCONNECT_THRESHOLD)
     {
         if(dev->recovery_count < RS485_DETECT_RECOVERY_SUCCESS_THRESHOLD)
@@ -751,7 +785,7 @@ static void process_transaction_tx_state(void)
     g_rs4853_uart_diag.tx_fail_count++;
     g_rs4853_uart_diag.tx_complete_timeout_count++;
     if(g_transaction_registration != 0U)
-        DeviceReg_CancelProbe(DEVICE_REG_LOOP3, addr);
+        DeviceReg_ReportSendFailure(DEVICE_REG_LOOP3, addr);
     if(g_transaction_threshold != 0U)
     {
         DeviceThreshold_HandleTimeout();
@@ -1064,7 +1098,11 @@ static void process_received_frame(const uint8_t *buf, uint16_t len)
             release_transaction();
         }
         else
+        {
+            if(g_devices[addr].device_type == RS485_DETECT_TYPE_LD7100)
+                g_devices[addr].sensor_data_valid = 0U;
             complete_transaction(addr);
+        }
         return;
     }
 
@@ -1111,9 +1149,16 @@ static void process_received_frame(const uint8_t *buf, uint16_t len)
             mark_identify_failure(addr, DEVICE_IDENTIFY_SENSOR_TYPE_UNKNOWN);
         else
         {
+            g_devices[addr].last_response_tick = osKernelGetTickCount();
             g_devices[addr].product_code = product_code;
             g_devices[addr].device_type = detected_type;
-            g_devices[addr].sensor_enable = sensor_mask;
+            g_devices[addr].sensor_enable = detected_type == RS485_DETECT_TYPE_LD7100 ? 0U : sensor_mask;
+            if(detected_type == RS485_DETECT_TYPE_LD7100)
+            {
+                /* 同地址换成LD7100时，不让旧复合通道残值进入现有逻辑接口。 */
+                memset(g_devices[addr].sensor_states, 0, sizeof(g_devices[addr].sensor_states));
+                memset(g_devices[addr].sensor_values, 0, sizeof(g_devices[addr].sensor_values));
+            }
             g_devices[addr].sensor_enable_confirmed = 1U;
             g_devices[addr].type_confirmed = 1U;
             g_devices[addr].identify_stage = RS485_STAGE_COMPLETE;
@@ -1125,8 +1170,18 @@ static void process_received_frame(const uint8_t *buf, uint16_t len)
     else
     {
         uint8_t device_type = g_devices[addr].device_type;
-        parse_sensor_data(addr, buf, device_type);
-        g_devices[addr].sensor_data_valid = 1U; /* XR5000_GAS_SUMMARY_CHANGE_20260731 */
+        if(device_type == RS485_DETECT_TYPE_LD7100)
+        {
+            uint16_t state = ((uint16_t)buf[3] << 8) | buf[4];
+            g_devices[addr].comprehensive_state = state;
+            /* 未定义值仍证明通信正常，但不能作为正常/报警/故障业务数据。 */
+            g_devices[addr].sensor_data_valid = (state == 0U || state == 1U || state == 2U || state == 8U);
+        }
+        else
+        {
+            parse_sensor_data(addr, buf, device_type);
+            g_devices[addr].sensor_data_valid = 1U;
+        }
         complete_transaction(addr);
     }
 }
@@ -1377,12 +1432,17 @@ void RS485Detect_RequestZoneReset(uint8_t zone)
 
 void RS485Detect_RequestBroadcastReset(void)
 {
+    uint8_t addr;
     if(GetLoopEnableState(3U) == 0U)
     {
         g_reset_requested = 0U;
         g_reset_status = 2U;
         return;
     }
+    /* LD7100复位后必须重新取得状态，禁止复用复位前的报警样本。 */
+    for(addr = 1U; addr < RS485_DETECT_MAX_DEVICES; addr++)
+        if(g_devices[addr].device_type == RS485_DETECT_TYPE_LD7100)
+            g_devices[addr].sensor_data_valid = 0U;
     R3SvcClear();
     R3SvcPush(R3_SVC_RESET, 0xFFU, 0U);
     DebugPrintf("[R3SVC] sysReset broadcast\r\n");
@@ -1397,6 +1457,8 @@ void RS485Detect_RequestDeviceReset(uint8_t addr)
 void RS485Detect_RequestZoneSync(uint8_t addr, uint8_t zone)
 {
     if((addr < 1U) || (addr >= (uint8_t)RS485_DETECT_MAX_DEVICES)) return;
+    /* LD7100协议不支持分区号保持寄存器，禁止发送无定义写入。 */
+    if(g_devices[addr].product_code == DEVICE_PRODUCT_LD7100) return;
     R3SvcPush(R3_SVC_ZONE_WRITE, addr, zone);
 }
 
@@ -1524,6 +1586,13 @@ static uint8_t R3SvcService(uint32_t now)
     req = g_svc_queue[g_svc_qhead];
     taskEXIT_CRITICAL();
 
+    /* 请求入队后才完成识别的LD7100，也不能执行不支持的分区号读写。 */
+    if(req.kind >= R3_SVC_ZONE_WRITE && req.addr > 0U && req.addr < RS485_DETECT_MAX_DEVICES &&
+       g_devices[req.addr].product_code == DEVICE_PRODUCT_LD7100)
+    {
+        R3SvcPop();
+        return 1U;
+    }
     st = R3SvcStartOne(req.kind, req.addr, req.zone, req.retry, now);
     if(st != HAL_OK)
     {
@@ -1561,6 +1630,9 @@ void RS485DetectPollAndReceiveTask(void *parameter)
         {
             if(loop_was_enabled != 0U)
             {
+                /* 先归还登记在途地址，再释放串口事务。 */
+                if(g_transaction_registration != 0U)
+                    DeviceReg_CancelProbe(DEVICE_REG_LOOP3, g_transaction_addr);
                 if(g_transaction_threshold != 0U) DeviceThreshold_HandleTimeout();
                 release_transaction();
                 RS485DetectUartClearRx();
@@ -1570,6 +1642,8 @@ void RS485DetectPollAndReceiveTask(void *parameter)
                     if(g_devices[address].disconnect_count < RS485_DETECT_DISCONNECT_THRESHOLD)
                         g_devices[address].disconnect_count = 0U;
                     g_devices[address].recovery_count = 0U;
+                    if(g_devices[address].device_type == RS485_DETECT_TYPE_LD7100)
+                        g_devices[address].sensor_data_valid = 0U;
                 }
                 loop_was_enabled = 0U;
             }
