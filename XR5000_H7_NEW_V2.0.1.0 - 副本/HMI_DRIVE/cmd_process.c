@@ -1388,9 +1388,11 @@ static void BspFanStartCrtlApp(uint8_t fan_sta, uint8_t early_aralm_num, uint8_t
 static uint8_t PointTypeDetectorDataDeal(PackCabinFaultStorage *pcfs_entry, uint8_t *pcfs_point);
 // XR5000_LOOP3_CHANGE_20260726: Loop 3 uses RS485Detect data with original alarm logic.
 static uint8_t RS485DetectDataDeal(PackCabinFaultStorage *pcfs_entry, uint8_t *pcfs_point);
+
 uint8_t StorageFireAlarmExists(uint8_t loop_no, uint16_t dev_no, uint8_t sensor_type);  /* V7: 与屏幕火警表同源 */
 uint8_t StorageForeWarnExists(uint8_t loop_no, uint16_t dev_no, uint8_t sensor_type);  /* V7: 与屏幕预警表同源 */
 static uint8_t StorageAlarmHasFire(uint8_t zone, uint8_t *any);  /* V8: 与屏幕报警表同源 */
+static void FireZone_ClearAlarmMemory(uint8_t zone);  /* 分区复位: 清本区探测器已报警记忆 */
 static uint8_t StorageAlarmDecode(uint8_t dclass, const DetectorAddrAttribute *da,
                                   uint8_t *loop, uint16_t *addr);  /* 报警表记录 -> 回路+地址 */
 static uint8_t FireZone_ScreenHandReportActive(uint8_t addr);  /* V8: 判据同画面86手报显示 */
@@ -4288,6 +4290,7 @@ void FireZoneReset(uint8_t zone)
      *     的唯一判据; 不删表时下一周期会按残留记录重新锁存声光、重新推送显示盘,
      *     表现为"复位后立刻又报警"。 */
     (void)FireZone_PurgeAlarmRecords(zone);
+    FireZone_ClearAlarmMemory(zone);   /* 清本区探测器"已报警"记忆, 使再次报警能重新入表 */
 
     /* 4.2 本区报警记录清完后, 若全系统已无任何报警源, 解除"任意报警"系统级锁存,
      *     使系统级(总)声光在下一周期自动停止; 其他分区仍有报警时保持点亮。 */
@@ -4662,14 +4665,17 @@ static uint8_t FireZone_ZoneActuated(uint8_t zone)
         if(FireZone_GetDeviceZone(2U, d) != zone) continue;
         if(MBusCtrl_GetOnline((uint8_t)d) == 0U) continue;
 
-        /* 模块类动作设备: 优先看模块自身输出/输入反馈状态 */
-        if(MBusCtrl_IsModuleStarted((uint8_t)d) != 0U)
-        {
-            return 1U;
-        }
-        /* 声光等线圈类动作设备: 看控制下发后已确认的输出位图 */
+        /* 声光报警器是报警联动设备, 不是喷洒输出设备:
+         * 探测器报警时它会被 FireZone_SirenDrive 自动点亮,
+         * 若计入反馈, 一报警喷洒反馈灯就跟着亮 —— 必须排除。 */
+        if(MBusCtrl_GetDeviceType((uint8_t)d) == MBUS_CONTROL_DEV_SGBJQ) continue;
+
+        /* 反馈唯一依据: 周期轮询回来的实际输出状态
+         *   SGBJQ: 线圈0x0018/0x0021 轮询结果
+         *   FCM1011/1012: 输出寄存器轮询结果
+         * 不用控制回执, 也不用输入反馈; 设备被关/复位后反馈随之变 0 */
         outputs = 0U;
-        if(MBusCtrl_GetConfirmedOutputs((uint8_t)d, &outputs) == 0U) continue;
+        if(MBusCtrl_GetActualOutputs((uint8_t)d, &outputs) == 0U) continue;
         if(outputs != 0U)
         {
             return 1U;
@@ -4698,7 +4704,10 @@ static void FireZone_LinkageLedDrive(void)
         st = LogicEngine_GetZoneLinkState(z);
         delay_led    = ((st & LOGIC_ZONE_ST_DELAYING) != 0U) ? LED_ON : LED_OFF;
         spray_led    = ((st & LOGIC_ZONE_ST_ACTIVE)   != 0U) ? LED_ON : LED_OFF;
-        feedback_led = (FireZone_ZoneActuated(z)      != 0U) ? LED_ON : LED_OFF;
+        /* 反馈灯必须建立在"本区联动动作已下发"之上:
+         * 否则设备上电/复位残留的输出确认状态会让反馈灯在倒计时开始前就点亮。 */
+        feedback_led = (((st & LOGIC_ZONE_ST_ACTIVE) != 0U) &&
+                        (FireZone_ZoneActuated(z) != 0U)) ? LED_ON : LED_OFF;
 
         if(z == 1U)
         {
@@ -4713,6 +4722,92 @@ static void FireZone_LinkageLedDrive(void)
             Part2FeedbackLedSource(PART_LED_SRC_LINKAGE, feedback_led);
         }
     }
+}
+
+/*--------------------------------------------------------------
+ * 本分区声光设备实际输出(周期轮询)
+ *--------------------------------------------------------------*/
+static uint8_t FireZone_ZoneSirenActual(uint8_t zone)
+{
+    uint16_t d;
+    uint32_t outputs;
+
+    for (d = 1U; d < (uint16_t)MBUS_CONTROL_MAX_DEVICES; d++)
+    {
+        if (FireZone_GetDeviceZone(2U, d) != zone) continue;
+        if (MBusCtrl_GetOnline((uint8_t)d) == 0U) continue;
+        if (MBusCtrl_GetDeviceType((uint8_t)d) != MBUS_CONTROL_DEV_SGBJQ) continue;
+        outputs = 0U;
+        if (MBusCtrl_GetActualOutputs((uint8_t)d, &outputs) != 0U && outputs != 0U)
+        {
+            return 1U;
+        }
+    }
+    return 0U;
+}
+
+/*--------------------------------------------------------------
+ * 气灭状态指示灯: 每帧按当前状态驱动, 替代状态机里的边沿点亮。
+ *   启动灯    : 处于启动/喷放流程(延时或喷放阶段) -> 亮
+ *   启动延时灯: 仅处于启动延时倒计时 -> 亮
+ *   喷洒灯    : 仅处于喷放阶段 -> 亮
+ *   声光灯    : 本分区声光设备实际输出(轮询) -> 亮
+ * 结束/停止的历史记录不参与, 所以不会"走完一遍还全亮"。
+ *--------------------------------------------------------------*/
+static void FireZone_ExtinguishLedDrive(void)
+{
+    uint8_t i;
+    int8_t  act;
+    uint8_t z;
+    uint8_t start_on[3] = {0U, 0U, 0U};
+    uint8_t delay_on[3] = {0U, 0U, 0U};
+    uint8_t spray_on[3] = {0U, 0U, 0U};
+
+    for (i = 0U; i < fedas.self_point_len; i++)
+    {
+        if (fedas.cluster_id[i] == LINKAGE_CLUSTER_ID) continue;
+        z = (fedas.cluster_id[i] == 0U) ? 2U : 1U;
+
+        act = fedas.fed_action[i];
+        switch (act)
+        {
+        case FIRE_EXTINGUISH_START_SPRAY_DELAY:
+            start_on[z] = 1U;
+            delay_on[z] = 1U;
+            break;
+        case FED_START_SPRAY_DELAY_FINISH_FLAG:
+            start_on[z] = 1U;
+            break;
+        case FIRE_EXTINGUISH_SECOND_SPRAY_DELAY:
+        case FIRE_EXTINGUISH_THIRD_SPRAY_DELAY:
+            start_on[z] = 1U;
+            delay_on[z] = 1U;
+            break;
+        case FED_SECOND_SPRAY_DELAY_FINISH_FLAG:
+        case FED_THIRD_SPRAY_DELAY_FINISH_FLAG:
+            start_on[z] = 1U;
+            break;
+        case FIRE_EXTINGUISH_FIRST_SPRAY_START:
+        case FIRE_EXTINGUISH_SECOND_SPRAY_START:
+        case FIRE_EXTINGUISH_THIRD_SPRAY_START:
+            start_on[z] = 1U;
+            spray_on[z] = 1U;
+            break;
+        default:
+            break;   /* 结束/停止/空闲不参与 */
+        }
+    }
+
+    Part1StartLedCtrl(start_on[1] != 0U ? LED_ON : LED_OFF);
+    Part1StartDelayLedSource(PART_LED_SRC_LEGACY, delay_on[1] != 0U ? LED_ON : LED_OFF);
+    Part1SprayLedSource(PART_LED_SRC_LEGACY, spray_on[1] != 0U ? LED_ON : LED_OFF);
+
+    Part2StartLedCtrl(start_on[2] != 0U ? LED_ON : LED_OFF);
+    Part2StartDelayLedSource(PART_LED_SRC_LEGACY, delay_on[2] != 0U ? LED_ON : LED_OFF);
+    Part2SprayLedSource(PART_LED_SRC_LEGACY, spray_on[2] != 0U ? LED_ON : LED_OFF);
+
+    Part1SoundLightLedCtrl(FireZone_ZoneSirenActual(1U) != 0U ? LED_ON : LED_OFF);
+    Part2SoundLightLedCtrl(FireZone_ZoneSirenActual(2U) != 0U ? LED_ON : LED_OFF);
 }
 
 
@@ -5211,7 +5306,9 @@ void UpdateUI(void)
 	
 	FirstAlarmInformationShowCtrl(current_screen_id, &sicj, &pcfws, &pcfas);
 
-	FireExtinguishDeviceStateUpdate(&fedas, pas); 
+	FireExtinguishDeviceStateUpdate(&fedas, pas);
+	/* 气灭指示灯: 每帧按当前状态驱动, 状态离开即灭(覆盖状态机里的边沿点亮) */
+	FireZone_ExtinguishLedDrive();
 	
 	//各页面刷新
 	if(current_screen_id==1)                                              
@@ -16650,6 +16747,53 @@ static uint8_t StorageAddrMatch(const DetectorAddrAttribute *da, uint8_t dclass,
 }
 
 /* 火警表查询: 温度/烟雾; sensor_type 传 SENSOR_ANY 时两类都算 */
+/*--------------------------------------------------------------
+ * 函数名称：FireZone_ClearAlarmMemory
+ * 功能说明：分区复位时清本区探测器的"已报警"记忆位。
+ *           火警入表靠 0->1 边沿(如 BJ_packjiyibuf_* / rs485_detect_alarm_memory),
+ *           只删表不清记忆时, 探测器仍在报警(状态恒1)不会再写表,
+ *           联动条件(StorageFireAlarmExists)就永远查不到。
+ *           这里只清记忆, 不动 pcfas/pcfws/pcfs 任何表。
+ * 输入参数：zone - 分区号(1..FIRE_ZONE_MAX)
+ *--------------------------------------------------------------*/
+static void FireZone_ClearAlarmMemory(uint8_t zone)
+{
+    uint16_t dev;
+
+    /* 回路3: 各传感器报警记忆(索引明确, 按地址直接清) */
+    for (dev = 1U; dev < (uint16_t)RS485_DETECT_MAX_DEVICES; dev++)
+    {
+        if (FireZone_GetDeviceZone(3U, dev) != zone)
+        {
+            continue;
+        }
+        RS485Detect_ClearAlarmState((uint8_t)dev);   /* 状态归零, 防止旧报警被当新报警重写 */
+        memset(rs485_detect_alarm_memory[dev], 0,
+               sizeof(rs485_detect_alarm_memory[dev]));
+    }
+
+    /* 回路1: 清屏幕报警显示用的源变量(与画面86/87 同源)。
+     * 回路1 是"簇/包"结构, 分区映射不直观, 这里按屏上变量整表清零;
+     * 探测器下一拍会重新上报真实状态, 报警记录仍以 pcfas/pcfws 为准。 */
+    {
+        uint16_t jsz;
+        uint16_t i;
+        uint16_t jsz_n = (uint16_t)(sizeof(PACK_WDZT_buf) / sizeof(PACK_WDZT_buf[0]));
+        uint16_t i_n   = (uint16_t)(sizeof(PACK_WDZT_buf[0]) / sizeof(PACK_WDZT_buf[0][0]));
+
+        for (jsz = 0U; jsz < jsz_n; jsz++)
+        {
+            for (i = 0U; i < i_n; i++)
+            {
+                PACK_WDZT_buf[jsz][i]      = 0U;
+                PACK_YWZT_buf[jsz][i]      = 0U;
+                BJ_packjiyibuf_wd[jsz][i]  = 0U;
+                BJ_packjiyibuf_yw[jsz][i]  = 0U;
+            }
+        }
+    }
+}
+
 uint8_t StorageFireAlarmExists(uint8_t loop_no, uint16_t dev_no, uint8_t sensor_type)
 {
     uint8_t i;

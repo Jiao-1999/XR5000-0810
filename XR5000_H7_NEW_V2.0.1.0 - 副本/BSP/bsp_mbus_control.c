@@ -877,6 +877,48 @@ MBusCtrlStatus MBusCtrl_GetStatus(uint8_t addr)
 
 /* V8: 读设备已确认的输出位图(画面86 联动监测用它判断"已启动")
  * 返回值: 1=该设备存在有效确认状态, 0=尚无确认 */
+/*--------------------------------------------------------------
+ * 函数名称：MBusCtrl_GetActualOutputs
+ * 功能说明：读取设备"实际输出状态"(周期轮询结果)，供喷洒反馈灯等使用。
+ *           SGBJQ: 线圈0x0018/0x0021 轮询结果 g_mbus_sgbjq_output_state
+ *           FCM1011/1012: 输出寄存器轮询结果 output_state/output_state_2
+ *           与 GetConfirmedOutputs(控制回执, 非周期) 区分开。
+ * 返回值：1=该类型有实际状态, 0=无(调用方应跳过)
+ *--------------------------------------------------------------*/
+uint8_t MBusCtrl_GetActualOutputs(uint8_t addr, uint32_t *outputs)
+{
+    if (addr == 0U || addr >= MBUS_CONTROL_MAX_DEVICES || outputs == NULL)
+    {
+        return 0U;
+    }
+    *outputs = 0U;
+
+    if (g_mbus_ctrl_devices[addr].dev_type == MBUS_CONTROL_DEV_SGBJQ)
+    {
+        if ((g_mbus_sgbjq_output_state[addr] & MBUS_SGBJQ_SOUND_STATE_BIT) != 0U)
+        {
+            *outputs |= DEVICE_OUTPUT_1;
+        }
+        if ((g_mbus_sgbjq_output_state[addr] & MBUS_SGBJQ_LIGHT_STATE_BIT) != 0U)
+        {
+            *outputs |= DEVICE_OUTPUT_2;
+        }
+        return 1U;
+    }
+    if (g_mbus_ctrl_devices[addr].dev_type == MBUS_CONTROL_DEV_FCM1011)
+    {
+        *outputs = (uint32_t)g_mbus_ctrl_devices[addr].output_state;
+        return 1U;
+    }
+    if (g_mbus_ctrl_devices[addr].dev_type == MBUS_CONTROL_DEV_FCM1012)
+    {
+        *outputs = (uint32_t)g_mbus_ctrl_devices[addr].output_state |
+                   ((uint32_t)g_mbus_ctrl_devices[addr].output_state_2 << 8);
+        return 1U;
+    }
+    return 0U;
+}
+
 uint8_t MBusCtrl_GetConfirmedOutputs(uint8_t addr, uint32_t *outputs)
 {
     if((addr == 0U) || (addr >= MBUS_CONTROL_MAX_DEVICES) || (outputs == NULL))

@@ -469,6 +469,24 @@ uint8_t RS485Detect_GetDisconnectCount(void)
  * VOC/CH4仅保留原始状态作辅助判断，不进入主机预警/火警显示和报警数量统计。
  * 压力当前只做实时显示，暂不参与消防报警统计。
  */
+/*--------------------------------------------------------------
+ * 函数名称：RS485Detect_ClearAlarmState
+ * 功能说明：清掉指定设备当前的传感器报警状态(不改记忆/不删表)。
+ *           分区复位时调用: 让"仍处于报警"的残留状态归零,
+ *           避免清记忆后旧状态被当成新报警重新写入火警表,
+ *           导致复位后显示盘/声光被立即重新触发。
+ * 输入参数：addr - 设备地址(1..RS485_DETECT_MAX_DEVICES-1)
+ *--------------------------------------------------------------*/
+void RS485Detect_ClearAlarmState(uint8_t addr)
+{
+    if (addr == 0U || addr >= RS485_DETECT_MAX_DEVICES)
+    {
+        return;
+    }
+    memset(g_devices[addr].sensor_states, 0,
+           sizeof(g_devices[addr].sensor_states));
+}
+
 uint8_t RS485Detect_IsAlarmState(uint8_t device_type, uint8_t sensor_idx, uint8_t state)
 {
     (void)device_type;
