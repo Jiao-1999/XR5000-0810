@@ -97,6 +97,9 @@
         <page name="主界面设备检查" id="94" />
         <page name="气灭分区" id="95" />
         <page name="气灭分区设备管理" id="96" />
+        <page name="敬告页面" id="97" />
+        <page name="新公司信息" id="98" />
+        <page name="许可证授权界面" id="99" />
     </pages>
     <images>
         <image id="0" url="d:\awork_fils\git_new\xr5000ccc屏幕程序v1.0.2\images\1(主界面) NewSuper3.png" effect_width="1024" effect_height="600" />
@@ -160,6 +163,9 @@
         <image id="58" url="d:\awork_fils\git_new\xr5000ccc屏幕程序v1.0.2\images\探测器上线界面.png" effect_width="1024" effect_height="600" />
         <image id="59" url="d:\awork_fils\git_new\xr5000ccc屏幕程序v1.0.2\images\CABIN监控界面PLUSS.png" effect_width="1024" effect_height="600" />
         <image id="60" url="d:\awork_fils\git_new\xr5000ccc屏幕程序v1.0.2\Images\火灾报警控制器二级页面UI.jpg" effect_width="1024" effect_height="600" />
+        <image id="61" url="d:\awork_fils\git_new\xr5000ccc屏幕程序v1.0.2\images\敬告.png" effect_width="726" effect_height="396" />
+        <image id="62" url="d:\awork_fils\git_new\xr5000ccc屏幕程序v1.0.2\images\公司信息11.jpg" effect_width="1024" effect_height="600" />
+        <image id="63" url="d:\awork_fils\git_new\xr5000ccc屏幕程序v1.0.2\images\LOGO.png" effect_width="259" effect_height="176" />
     </images>
     <waves />
 </Resource>
