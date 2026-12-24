@@ -337,9 +337,9 @@
             <v6Rtti>0</v6Rtti>
             <VariousControls>
               <MiscControls>--locale=english</MiscControls>
-              <Define>USE_PWR_LDO_SUPPLY,USE_HAL_DRIVER,STM32H723xx</Define>
+              <Define>USE_PWR_LDO_SUPPLY,USE_HAL_DRIVER,STM32H723xx,XR5000_LICENSE_LOCAL_KEY_ENABLED=1</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F;../Drivers/CMSIS/Device/ST/STM32H7xx/Include;../Drivers/CMSIS/Include;../HMI_DRIVE;../BSP;../FECbus;../LINKAGE;../LINKAGE/FIRE_ZONE;../STORAGE;..\LINKAGE\FIRE_ZONE</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F;../Drivers/CMSIS/Device/ST/STM32H7xx/Include;../Drivers/CMSIS/Include;../HMI_DRIVE;../BSP;../FECbus;../LINKAGE;../LINKAGE/FIRE_ZONE;../STORAGE;..\LINKAGE\FIRE_ZONE;../LICENSE/include;../LICENSE/port;../LICENSE/private</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -373,7 +373,7 @@
             <ScatterFile>.\XR5000-H7\XR5000-H7.sct</ScatterFile>
             <IncludeLibs></IncludeLibs>
             <IncludeLibsPath></IncludeLibsPath>
-            <Misc></Misc>
+            <Misc>--keep=license_port.o(LICENSE_KEY)</Misc>
             <LinkerInputFile></LinkerInputFile>
             <DisabledWarnings></DisabledWarnings>
           </LDads>
@@ -1283,6 +1283,61 @@
               <FileName>bsp_fecbus_rx.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\FECbus\bsp_fecbus_rx.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>LICENSE</GroupName>
+          <Files>
+            <File>
+              <FileName>license_key_local.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\LICENSE\private\license_key_local.h</FilePath>
+            </File>
+            <File>
+              <FileName>license.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\LICENSE\core\license.c</FilePath>
+            </File>
+            <File>
+              <FileName>license_codec.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\LICENSE\core\license_codec.c</FilePath>
+            </File>
+            <File>
+              <FileName>license_crypto.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\LICENSE\core\license_crypto.c</FilePath>
+            </File>
+            <File>
+              <FileName>license_storage.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\LICENSE\core\license_storage.c</FilePath>
+            </File>
+            <File>
+              <FileName>license.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\LICENSE\include\license.h</FilePath>
+            </File>
+            <File>
+              <FileName>license_port.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\LICENSE\port\license_port.c</FilePath>
+            </File>
+            <File>
+              <FileName>license_port.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\LICENSE\port\license_port.h</FilePath>
+            </File>
+            <File>
+              <FileName>license_crypto.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\LICENSE\private\license_crypto.h</FilePath>
+            </File>
+            <File>
+              <FileName>license_internal.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\LICENSE\private\license_internal.h</FilePath>
             </File>
           </Files>
         </Group>

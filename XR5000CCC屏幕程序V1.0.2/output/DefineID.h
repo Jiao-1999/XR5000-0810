@@ -289,6 +289,15 @@
 //创建画面气灭分区设备管理的命令索引ID
 #define  _SCREEN_气灭分区设备管理                                                     96
 
+//创建画面敬告页面的命令索引ID
+#define  _SCREEN_敬告页面                                                         97
+
+//创建画面新公司信息的命令索引ID
+#define  _SCREEN_新公司信息                                                        98
+
+//创建画面许可证授权界面的命令索引ID
+#define  _SCREEN_许可证授权界面                                                      99
+
 #define  _VIDEOPLAYER_开机视频_VIDEOPLAYER1                                        1
 
 #define  _BTN_开机视频_BUTTON1                                                     2
@@ -11269,4 +11278,94 @@
 #define  _TXT_DIS__气灭分区设备管理_TEXT_DISPLAY7                                     25
 
 #define  _BTN_气灭分区设备管理_BUTTON6                                               266
+
+#define  _TXT_DIS__敬告页面_TEXT_DISPLAY1                                          2
+
+#define  _BTN_敬告页面_BUTTON1                                                     3
+
+#define  _TXT_DIS__敬告页面_TEXT_DISPLAY2                                          4
+
+#define  _BTN_敬告页面_BUTTON2                                                     5
+
+#define  _TXT_DIS__敬告页面_TEXT_DISPLAY3                                          6
+
+#define  _TXT_DIS__敬告页面_TEXT_DISPLAY4                                          7
+
+#define  _BTN_新公司信息_BUTTON1                                                    2
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY1                                         3
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY2                                         4
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY3                                         5
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY4                                         6
+
+#define  _BTN_新公司信息_BUTTON3                                                    8
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY5                                         7
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY6                                         9
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY7                                        10
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY8                                        11
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY9                                        12
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY10                                       13
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY11                                       14
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY12                                       15
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY13                                       16
+
+#define  _BTN_新公司信息_BUTTON2                                                   17
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY14                                       18
+
+#define  _TXT_DIS__新公司信息_TEXT_DISPLAY15                                       19
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY1                                       4
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY2                                       5
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY3                                       6
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY4                                       7
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY5                                       8
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY6                                       9
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY7                                      10
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY8                                      11
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY9                                      12
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY10                                     15
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY11                                     16
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY12                                     17
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY13                                     18
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY14                                     19
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY15                                     20
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY16                                     21
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY17                                     22
+
+#define  _BTN_许可证授权界面_BUTTON1                                                 23
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY18                                     24
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY19                                     25
+
+#define  _TXT_DIS__许可证授权界面_TEXT_DISPLAY20                                     26
 
